@@ -1,0 +1,20 @@
+# Build artifacts
+/tkctx
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Coverage and profiles
+coverage.out
+*.prof
+
+# Local environment
+.env
+.mise.local.toml
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
