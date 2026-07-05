@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,20 @@ Usage:
 With no arguments, tkctx prints all discovered contexts as YAML.
 `
 
+type configKind int
+
+const (
+	kubernetesConfig configKind = iota
+	talosConfig
+)
+
+type clientConfig struct {
+	path     string
+	kind     configKind
+	root     yaml.Node
+	contexts map[string][]string
+}
+
 type contextGroups struct {
 	Talos []string `yaml:"talos"`
 	Kube  []string `yaml:"kube"`
@@ -28,16 +43,6 @@ type contextGroups struct {
 
 type contextList struct {
 	Contexts contextGroups `yaml:"contexts"`
-}
-
-type kubernetesConfigDocument struct {
-	Contexts []struct {
-		Name string `yaml:"name"`
-	} `yaml:"contexts"`
-}
-
-type talosConfigDocument struct {
-	Contexts map[string]yaml.Node `yaml:"contexts"`
 }
 
 func main() {
@@ -73,69 +78,156 @@ func run(args []string, home string, stdout io.Writer) error {
 }
 
 func discoverContexts(home string) (contextList, error) {
-	contexts := contextList{Contexts: contextGroups{
+	groups := contextGroups{
 		Talos: make([]string, 0),
 		Kube:  make([]string, 0),
-	}}
-
-	kubeNames, err := loadKubernetesContextNames(filepath.Join(home, ".kube", "config"))
+	}
+	kubeConfigs, talosConfigs, err := loadConfigs(home)
 	if err != nil {
 		return contextList{}, err
 	}
-	contexts.Contexts.Kube = append(contexts.Contexts.Kube, kubeNames...)
-
-	talosNames, err := loadTalosContextNames(filepath.Join(home, ".talos", "config"))
-	if err != nil {
-		return contextList{}, err
+	for _, config := range kubeConfigs {
+		for name := range config.contexts {
+			groups.Kube = append(groups.Kube, name)
+		}
 	}
-	contexts.Contexts.Talos = append(contexts.Contexts.Talos, talosNames...)
-	return contexts, nil
+	for _, config := range talosConfigs {
+		for name := range config.contexts {
+			groups.Talos = append(groups.Talos, name)
+		}
+	}
+	return contextList{Contexts: groups}, nil
 }
 
-func loadKubernetesContextNames(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return []string{}, nil
-	}
+func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
+	kube, err := loadDefaultConfig(filepath.Join(home, ".kube", "config"), kubernetesConfig)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, nil, err
 	}
-
-	var document kubernetesConfigDocument
-	if err := yaml.Unmarshal(data, &document); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+	talos, err := loadDefaultConfig(filepath.Join(home, ".talos", "config"), talosConfig)
+	if err != nil {
+		return nil, nil, err
 	}
-
-	names := make([]string, 0, len(document.Contexts))
-	for _, context := range document.Contexts {
-		if context.Name == "" {
-			return nil, fmt.Errorf("parse %s: each Kubernetes context must have a non-empty name", path)
-		}
-		names = append(names, context.Name)
-	}
-	return names, nil
+	return kube, talos, nil
 }
 
-func loadTalosContextNames(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
+func loadDefaultConfig(path string, kind configKind) ([]*clientConfig, error) {
+	config, err := loadConfig(path, kind)
 	if errors.Is(err, os.ErrNotExist) {
-		return []string{}, nil
+		return []*clientConfig{}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
+		return nil, err
 	}
+	return []*clientConfig{config}, nil
+}
 
-	var document talosConfigDocument
-	if err := yaml.Unmarshal(data, &document); err != nil {
+func loadConfig(path string, kind configKind) (*clientConfig, error) {
+	config := &clientConfig{
+		path:     path,
+		kind:     kind,
+		contexts: make(map[string][]string),
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return config, nil
+	}
+	if err := yaml.Unmarshal(data, &config.root); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-
-	names := make([]string, 0, len(document.Contexts))
-	for name := range document.Contexts {
-		if name == "" {
-			return nil, fmt.Errorf("parse %s: each Talos context must have a non-empty name", path)
-		}
-		names = append(names, name)
+	mapping, err := rootMapping(&config.root)
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
-	return names, nil
+	contexts := mappingValue(mapping, "contexts")
+	if contexts == nil {
+		return config, nil
+	}
+	switch kind {
+	case kubernetesConfig:
+		err = loadKubernetesContexts(config.contexts, contexts)
+	case talosConfig:
+		err = loadTalosContexts(config.contexts, contexts)
+	default:
+		err = errors.New("unknown config kind")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return config, nil
+}
+
+func loadKubernetesContexts(contexts map[string][]string, node *yaml.Node) error {
+	node = dereference(node)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return errors.New("contexts must be a sequence")
+	}
+	for _, item := range node.Content {
+		item = dereference(item)
+		if item == nil || item.Kind != yaml.MappingNode {
+			return errors.New("each Kubernetes context must be a mapping")
+		}
+		nameNode := dereference(mappingValue(item, "name"))
+		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
+			return errors.New("each Kubernetes context must have a non-empty name")
+		}
+		contexts[nameNode.Value] = append(contexts[nameNode.Value], nameNode.Value)
+	}
+	return nil
+}
+
+func loadTalosContexts(contexts map[string][]string, node *yaml.Node) error {
+	node = dereference(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return errors.New("contexts must be a mapping")
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		nameNode := dereference(node.Content[index])
+		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
+			return errors.New("each Talos context must have a non-empty name")
+		}
+		contexts[nameNode.Value] = append(contexts[nameNode.Value], nameNode.Value)
+	}
+	return nil
+}
+
+func rootMapping(root *yaml.Node) (*yaml.Node, error) {
+	node := dereference(root)
+	if node == nil {
+		return nil, errors.New("empty YAML document")
+	}
+	if node.Kind == yaml.DocumentNode {
+		if len(node.Content) != 1 {
+			return nil, errors.New("YAML document must contain one root value")
+		}
+		node = dereference(node.Content[0])
+	}
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, errors.New("root value must be a mapping")
+	}
+	return node, nil
+}
+
+func mappingValue(mapping *yaml.Node, key string) *yaml.Node {
+	mapping = dereference(mapping)
+	if mapping == nil || mapping.Kind != yaml.MappingNode {
+		return nil
+	}
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		keyNode := dereference(mapping.Content[index])
+		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
+			return mapping.Content[index+1]
+		}
+	}
+	return nil
+}
+
+func dereference(node *yaml.Node) *yaml.Node {
+	for node != nil && node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	return node
 }
