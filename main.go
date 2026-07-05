@@ -112,17 +112,20 @@ func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
 }
 
 func loadDefaultConfig(path string, kind configKind) ([]*clientConfig, error) {
-	config, err := loadConfig(path, kind)
+	config, recognized, err := loadConfig(path, kind, true)
 	if errors.Is(err, os.ErrNotExist) {
 		return []*clientConfig{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	if !recognized {
+		return []*clientConfig{}, nil
+	}
 	return []*clientConfig{config}, nil
 }
 
-func loadConfig(path string, kind configKind) (*clientConfig, error) {
+func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool, error) {
 	config := &clientConfig{
 		path:     path,
 		kind:     kind,
@@ -130,21 +133,43 @@ func loadConfig(path string, kind configKind) (*clientConfig, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
-		return config, nil
+		return config, strict, nil
 	}
-	if err := yaml.Unmarshal(data, &config.root); err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&config.root); err != nil {
+		if strict {
+			return nil, false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return nil, false, nil
 	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if strict {
+			if err != nil {
+				return nil, false, fmt.Errorf("parse %s: %w", path, err)
+			}
+			return nil, false, fmt.Errorf("parse %s: multiple YAML documents are not supported", path)
+		}
+		return nil, false, nil
+	}
+
 	mapping, err := rootMapping(&config.root)
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		if strict {
+			return nil, false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return nil, false, nil
 	}
 	contexts := mappingValue(mapping, "contexts")
 	if contexts == nil {
-		return config, nil
+		return config, strict || looksLikeClientConfig(mapping, kind), nil
+	}
+	if isNull(contexts) {
+		return config, true, nil
 	}
 	switch kind {
 	case kubernetesConfig:
@@ -155,9 +180,20 @@ func loadConfig(path string, kind configKind) (*clientConfig, error) {
 		err = errors.New("unknown config kind")
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
+		if strict || looksLikeClientConfig(mapping, kind) {
+			return nil, false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return nil, false, nil
 	}
-	return config, nil
+	return config, true, nil
+}
+
+func looksLikeClientConfig(mapping *yaml.Node, kind configKind) bool {
+	if kind == talosConfig {
+		return mappingValue(mapping, "context") != nil
+	}
+	kindNode := dereference(mappingValue(mapping, "kind"))
+	return kindNode != nil && kindNode.Kind == yaml.ScalarNode && kindNode.Value == "Config"
 }
 
 func loadKubernetesContexts(contexts map[string][]string, node *yaml.Node) error {
@@ -230,4 +266,9 @@ func dereference(node *yaml.Node) *yaml.Node {
 		node = node.Alias
 	}
 	return node
+}
+
+func isNull(node *yaml.Node) bool {
+	node = dereference(node)
+	return node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!null"
 }
