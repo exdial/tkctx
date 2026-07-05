@@ -36,6 +36,10 @@ type kubernetesConfigDocument struct {
 	} `yaml:"contexts"`
 }
 
+type talosConfigDocument struct {
+	Contexts map[string]yaml.Node `yaml:"contexts"`
+}
+
 func main() {
 	home, err := os.UserHomeDir()
 	if err == nil {
@@ -74,11 +78,17 @@ func discoverContexts(home string) (contextList, error) {
 		Kube:  make([]string, 0),
 	}}
 
-	names, err := loadKubernetesContextNames(filepath.Join(home, ".kube", "config"))
+	kubeNames, err := loadKubernetesContextNames(filepath.Join(home, ".kube", "config"))
 	if err != nil {
 		return contextList{}, err
 	}
-	contexts.Contexts.Kube = append(contexts.Contexts.Kube, names...)
+	contexts.Contexts.Kube = append(contexts.Contexts.Kube, kubeNames...)
+
+	talosNames, err := loadTalosContextNames(filepath.Join(home, ".talos", "config"))
+	if err != nil {
+		return contextList{}, err
+	}
+	contexts.Contexts.Talos = append(contexts.Contexts.Talos, talosNames...)
 	return contexts, nil
 }
 
@@ -102,6 +112,30 @@ func loadKubernetesContextNames(path string) ([]string, error) {
 			return nil, fmt.Errorf("parse %s: each Kubernetes context must have a non-empty name", path)
 		}
 		names = append(names, context.Name)
+	}
+	return names, nil
+}
+
+func loadTalosContextNames(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	var document talosConfigDocument
+	if err := yaml.Unmarshal(data, &document); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	names := make([]string, 0, len(document.Contexts))
+	for name := range document.Contexts {
+		if name == "" {
+			return nil, fmt.Errorf("parse %s: each Talos context must have a non-empty name", path)
+		}
+		names = append(names, name)
 	}
 	return names, nil
 }
