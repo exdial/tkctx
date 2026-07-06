@@ -21,9 +21,11 @@ const helpText = `tkctx switches Kubernetes and Talos contexts together.
 Usage:
   tkctx
   tkctx <context>
-  tkctx completion bash
+  tkctx completion <bash|zsh>
 
 With no arguments, tkctx prints all discovered contexts as YAML.
+
+🤖 Hail the robots!
 `
 
 const bashCompletion = `_tkctx_completion()
@@ -42,9 +44,28 @@ const bashCompletion = `_tkctx_completion()
         done < <("${COMP_WORDS[0]}" __complete "$cur")
     elif (( COMP_CWORD == 2 )) && [[ "${COMP_WORDS[1]}" == completion ]]; then
         [[ bash == "$cur"* ]] && COMPREPLY+=("bash")
+        [[ zsh == "$cur"* ]] && COMPREPLY+=("zsh")
     fi
 }
 complete -F _tkctx_completion tkctx
+`
+
+const zshCompletion = `#compdef tkctx
+
+_tkctx() {
+    local -a candidates
+
+    if (( CURRENT == 2 )); then
+        candidates=("${(@f)$(command tkctx __complete "$PREFIX")}")
+        compadd -- "${candidates[@]}"
+        if [[ completion == "$PREFIX"* ]]; then
+            compadd -- completion
+        fi
+    elif (( CURRENT == 3 )) && [[ "${words[2]}" == completion ]]; then
+        compadd -- bash zsh
+    fi
+}
+compdef _tkctx tkctx
 `
 
 type configKind int
@@ -125,11 +146,20 @@ func run(args []string, home string, stdout io.Writer) error {
 			}
 		}
 		return nil
-	case len(args) == 2 && args[0] == "completion" && args[1] == "bash":
-		_, err := io.WriteString(stdout, bashCompletion)
+	case len(args) == 2 && args[0] == "completion":
+		var completion string
+		switch args[1] {
+		case "bash":
+			completion = bashCompletion
+		case "zsh":
+			completion = zshCompletion
+		default:
+			return fmt.Errorf("unsupported shell %q; supported shells: bash, zsh", args[1])
+		}
+		_, err := io.WriteString(stdout, completion)
 		return err
 	case len(args) >= 1 && args[0] == "completion":
-		return errors.New("usage: tkctx completion bash")
+		return errors.New("usage: tkctx completion <bash|zsh>")
 	case len(args) == 1:
 		if args[0] == "" {
 			return errors.New("context name must not be empty")
@@ -140,7 +170,7 @@ func run(args []string, home string, stdout io.Writer) error {
 		_, err := fmt.Fprintf(stdout, "Switched to context %q.\n", clusterName(args[0]))
 		return err
 	default:
-		return errors.New("usage: tkctx [<context>]")
+		return errors.New("usage: tkctx [<context> | completion <bash|zsh>]")
 	}
 }
 
