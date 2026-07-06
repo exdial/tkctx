@@ -380,7 +380,95 @@ func (config *clientConfig) importContext(source *clientConfig, canonical, reque
 	if config.kind != source.kind {
 		return "", errors.New("cannot import a context from another config kind")
 	}
-	return "", errors.New("cross-file context import is not supported yet")
+	if config.kind != talosConfig {
+		return "", errors.New("cross-file Kubernetes context import is not supported yet")
+	}
+	changed, err := importTalosContext(config, source, actual)
+	if err != nil {
+		return "", err
+	}
+	if !containsString(config.contexts[canonical], actual) {
+		config.contexts[canonical] = append(config.contexts[canonical], actual)
+	}
+	config.dirty = changed || config.dirty
+	return actual, nil
+}
+
+func importTalosContext(destinationConfig, sourceConfig *clientConfig, name string) (bool, error) {
+	destination, err := rootMapping(&destinationConfig.root)
+	if err != nil {
+		return false, err
+	}
+	source, err := rootMapping(&sourceConfig.root)
+	if err != nil {
+		return false, err
+	}
+	sourceContexts, err := mappingCollection(source, "contexts", false)
+	if err != nil {
+		return false, err
+	}
+	if sourceContexts == nil {
+		return false, fmt.Errorf("Talos context %q has no definition", name)
+	}
+	keyNode, valueNode := mappingEntry(sourceContexts, name)
+	if valueNode == nil {
+		return false, fmt.Errorf("Talos context %q has no definition", name)
+	}
+	destinationContexts, err := mappingCollection(destination, "contexts", true)
+	if err != nil {
+		return false, err
+	}
+	return upsertMappingEntry(destinationContexts, keyNode, valueNode), nil
+}
+
+func mappingCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node, error) {
+	index := mappingValueIndex(mapping, key)
+	if index < 0 {
+		if !create {
+			return nil, nil
+		}
+		node := mappingNode()
+		mapping.Content = append(mapping.Content, stringNode(key), node)
+		return node, nil
+	}
+	node := dereference(mapping.Content[index+1])
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping", key)
+	}
+	return node, nil
+}
+
+func mappingEntry(mapping *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		keyNode := dereference(mapping.Content[index])
+		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
+			return mapping.Content[index], mapping.Content[index+1]
+		}
+	}
+	return nil, nil
+}
+
+func upsertMappingEntry(mapping, keyNode, valueNode *yaml.Node) bool {
+	key := dereference(keyNode)
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		existingKey := dereference(mapping.Content[index])
+		if existingKey != nil && existingKey.Kind == yaml.ScalarNode && existingKey.Value == key.Value {
+			mapping.Content[index] = keyNode
+			mapping.Content[index+1] = valueNode
+			return true
+		}
+	}
+	mapping.Content = append(mapping.Content, keyNode, valueNode)
+	return true
+}
+
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
+	}
+	return false
 }
 
 func (config *clientConfig) setCurrent(name string) error {
@@ -693,17 +781,25 @@ func rootMapping(root *yaml.Node) (*yaml.Node, error) {
 }
 
 func mappingValue(mapping *yaml.Node, key string) *yaml.Node {
+	index := mappingValueIndex(mapping, key)
+	if index < 0 {
+		return nil
+	}
+	return mapping.Content[index+1]
+}
+
+func mappingValueIndex(mapping *yaml.Node, key string) int {
 	mapping = dereference(mapping)
 	if mapping == nil || mapping.Kind != yaml.MappingNode {
-		return nil
+		return -1
 	}
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		keyNode := dereference(mapping.Content[index])
 		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
-			return mapping.Content[index+1]
+			return index
 		}
 	}
-	return nil
+	return -1
 }
 
 func dereference(node *yaml.Node) *yaml.Node {
