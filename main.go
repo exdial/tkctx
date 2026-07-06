@@ -78,6 +78,7 @@ const (
 type clientConfig struct {
 	path     string
 	kind     configKind
+	exists   bool
 	mode     fs.FileMode
 	root     yaml.Node
 	contexts map[string][]string
@@ -243,34 +244,19 @@ func switchContext(home, requested string) error {
 	}
 
 	pending := make([]*clientConfig, 0, 2)
-	for _, selection := range []struct {
-		configs []*clientConfig
-		matches []*clientConfig
-		path    string
-	}{
-		{configs: kubeConfigs, matches: kubeMatches, path: filepath.Join(home, ".kube", "config")},
-		{configs: talosConfigs, matches: talosMatches, path: filepath.Join(home, ".talos", "config")},
-	} {
-		active := clientConfigAtPath(selection.configs, selection.path)
-		if len(selection.matches) == 0 {
-			if active != nil {
-				if err := active.unsetCurrent(); err != nil {
-					return err
-				}
-				pending = append(pending, active)
-			}
-			continue
-		}
-		if active == nil {
-			return fmt.Errorf("context %q is not available in the default config", requested)
-		}
-		if _, ok := active.contexts[canonical]; !ok {
-			return fmt.Errorf("context %q is not available in the default config", requested)
-		}
-		if err := active.setCurrent(active.contextName(canonical, requested)); err != nil {
-			return err
-		}
-		pending = append(pending, active)
+	kubeActive, err := prepareContextSwitch(kubeConfigs, kubeMatches, filepath.Join(home, ".kube", "config"), kubernetesConfig, canonical, requested)
+	if err != nil {
+		return fmt.Errorf("activate Kubernetes context %q: %w", requested, err)
+	}
+	if kubeActive != nil {
+		pending = append(pending, kubeActive)
+	}
+	talosActive, err := prepareContextSwitch(talosConfigs, talosMatches, filepath.Join(home, ".talos", "config"), talosConfig, canonical, requested)
+	if err != nil {
+		return fmt.Errorf("activate Talos context %q: %w", requested, err)
+	}
+	if talosActive != nil {
+		pending = append(pending, talosActive)
 	}
 
 	for _, config := range pending {
@@ -288,6 +274,31 @@ func switchContext(home, requested string) error {
 	return nil
 }
 
+func prepareContextSwitch(configs, matches []*clientConfig, path string, kind configKind, canonical, requested string) (*clientConfig, error) {
+	if len(matches) == 0 {
+		active := clientConfigAtPath(configs, path)
+		if active != nil {
+			if err := active.unsetCurrent(); err != nil {
+				return nil, err
+			}
+		}
+		return active, nil
+	}
+	active, err := defaultClientConfig(configs, path, kind)
+	if err != nil {
+		return nil, err
+	}
+	source := preferredContextConfig(matches, active)
+	actual, err := active.importContext(source, canonical, requested)
+	if err != nil {
+		return nil, err
+	}
+	if err := active.setCurrent(actual); err != nil {
+		return nil, err
+	}
+	return active, nil
+}
+
 func configsWithContext(configs []*clientConfig, name string) []*clientConfig {
 	matches := make([]*clientConfig, 0, 1)
 	for _, config := range configs {
@@ -298,6 +309,24 @@ func configsWithContext(configs []*clientConfig, name string) []*clientConfig {
 	return matches
 }
 
+func defaultClientConfig(configs []*clientConfig, path string, kind configKind) (*clientConfig, error) {
+	path = filepath.Clean(path)
+	if config := clientConfigAtPath(configs, path); config != nil {
+		if len(config.root.Content) == 0 {
+			config.root = newClientConfigRoot(kind)
+		}
+		return config, nil
+	}
+	return &clientConfig{
+		path:     path,
+		kind:     kind,
+		exists:   true,
+		mode:     0o600,
+		root:     newClientConfigRoot(kind),
+		contexts: make(map[string][]string),
+	}, nil
+}
+
 func clientConfigAtPath(configs []*clientConfig, path string) *clientConfig {
 	path = filepath.Clean(path)
 	for _, config := range configs {
@@ -306,6 +335,15 @@ func clientConfigAtPath(configs []*clientConfig, path string) *clientConfig {
 		}
 	}
 	return nil
+}
+
+func preferredContextConfig(matches []*clientConfig, active *clientConfig) *clientConfig {
+	for _, config := range matches {
+		if config != active {
+			return config
+		}
+	}
+	return active
 }
 
 func (config *clientConfig) contextName(canonical, requested string) string {
@@ -334,7 +372,21 @@ func (config *clientConfig) contextName(canonical, requested string) string {
 	return candidates[0]
 }
 
+func (config *clientConfig) importContext(source *clientConfig, canonical, requested string) (string, error) {
+	actual := source.contextName(canonical, requested)
+	if config == source {
+		return actual, nil
+	}
+	if config.kind != source.kind {
+		return "", errors.New("cannot import a context from another config kind")
+	}
+	return "", errors.New("cross-file context import is not supported yet")
+}
+
 func (config *clientConfig) setCurrent(name string) error {
+	if !config.exists {
+		return nil
+	}
 	mapping, err := rootMapping(&config.root)
 	if err != nil {
 		return err
@@ -344,6 +396,9 @@ func (config *clientConfig) setCurrent(name string) error {
 }
 
 func (config *clientConfig) unsetCurrent() error {
+	if !config.exists || len(config.root.Content) == 0 {
+		return nil
+	}
 	mapping, err := rootMapping(&config.root)
 	if err != nil {
 		return err
@@ -388,6 +443,31 @@ func removeMappingValue(mapping *yaml.Node, key string) bool {
 
 func stringNode(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
+}
+
+func sequenceNode() *yaml.Node {
+	return &yaml.Node{Kind: yaml.SequenceNode, Tag: "!!seq"}
+}
+
+func mappingNode() *yaml.Node {
+	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+}
+
+func newClientConfigRoot(kind configKind) yaml.Node {
+	mapping := mappingNode()
+	root := yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{mapping}}
+	if kind == kubernetesConfig {
+		mapping.Content = append(mapping.Content,
+			stringNode("apiVersion"), stringNode("v1"),
+			stringNode("kind"), stringNode("Config"),
+			stringNode("clusters"), sequenceNode(),
+			stringNode("users"), sequenceNode(),
+			stringNode("contexts"), sequenceNode(),
+		)
+	} else {
+		mapping.Content = append(mapping.Content, stringNode("contexts"), mappingNode())
+	}
+	return root
 }
 
 func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
@@ -457,6 +537,7 @@ func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool,
 	config := &clientConfig{
 		path:     path,
 		kind:     kind,
+		exists:   true,
 		contexts: make(map[string][]string),
 	}
 	data, err := os.ReadFile(path)
