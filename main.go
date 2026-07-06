@@ -299,7 +299,9 @@ func loadKubernetesContexts(contexts map[string][]string, node *yaml.Node) error
 		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
 			return errors.New("each Kubernetes context must have a non-empty name")
 		}
-		contexts[nameNode.Value] = append(contexts[nameNode.Value], nameNode.Value)
+		if err := addContext(contexts, clusterName(nameNode.Value), nameNode.Value); err != nil {
+			return fmt.Errorf("duplicate Kubernetes context %q", nameNode.Value)
+		}
 	}
 	return nil
 }
@@ -314,8 +316,28 @@ func loadTalosContexts(contexts map[string][]string, node *yaml.Node) error {
 		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
 			return errors.New("each Talos context must have a non-empty name")
 		}
-		contexts[nameNode.Value] = append(contexts[nameNode.Value], nameNode.Value)
+		if err := addContext(contexts, nameNode.Value, nameNode.Value); err != nil {
+			return fmt.Errorf("duplicate Talos context %q", nameNode.Value)
+		}
 	}
+	return nil
+}
+
+func clusterName(name string) string {
+	separator := strings.LastIndexByte(name, '@')
+	if separator >= 0 && separator+1 < len(name) {
+		return name[separator+1:]
+	}
+	return name
+}
+
+func addContext(contexts map[string][]string, canonical, actual string) error {
+	for _, existing := range contexts[canonical] {
+		if existing == actual {
+			return errors.New("duplicate context")
+		}
+	}
+	contexts[canonical] = append(contexts[canonical], actual)
 	return nil
 }
 
