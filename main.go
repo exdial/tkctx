@@ -35,8 +35,10 @@ const (
 type clientConfig struct {
 	path     string
 	kind     configKind
+	mode     fs.FileMode
 	root     yaml.Node
 	contexts map[string][]string
+	dirty    bool
 }
 
 type contextSummary struct {
@@ -195,11 +197,14 @@ func switchContext(home, requested string) error {
 	}
 
 	for _, config := range pending {
+		if !config.dirty {
+			continue
+		}
 		data, err := yaml.Marshal(&config.root)
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", config.path, err)
 		}
-		if err := os.WriteFile(config.path, data, 0o600); err != nil {
+		if err := os.WriteFile(config.path, data, config.mode.Perm()); err != nil {
 			return fmt.Errorf("write %s: %w", config.path, err)
 		}
 	}
@@ -257,7 +262,7 @@ func (config *clientConfig) setCurrent(name string) error {
 	if err != nil {
 		return err
 	}
-	setMappingString(mapping, config.currentKey(), name)
+	config.dirty = setMappingString(mapping, config.currentKey(), name) || config.dirty
 	return nil
 }
 
@@ -266,7 +271,7 @@ func (config *clientConfig) unsetCurrent() error {
 	if err != nil {
 		return err
 	}
-	removeMappingValue(mapping, config.currentKey())
+	config.dirty = removeMappingValue(mapping, config.currentKey()) || config.dirty
 	return nil
 }
 
@@ -277,25 +282,31 @@ func (config *clientConfig) currentKey() string {
 	return "context"
 }
 
-func setMappingString(mapping *yaml.Node, key, value string) {
+func setMappingString(mapping *yaml.Node, key, value string) bool {
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		keyNode := dereference(mapping.Content[index])
 		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
+			valueNode := dereference(mapping.Content[index+1])
+			if valueNode != nil && valueNode.Kind == yaml.ScalarNode && valueNode.Tag == "!!str" && valueNode.Value == value {
+				return false
+			}
 			mapping.Content[index+1] = stringNode(value)
-			return
+			return true
 		}
 	}
 	mapping.Content = append(mapping.Content, stringNode(key), stringNode(value))
+	return true
 }
 
-func removeMappingValue(mapping *yaml.Node, key string) {
+func removeMappingValue(mapping *yaml.Node, key string) bool {
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		keyNode := dereference(mapping.Content[index])
 		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
 			mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
-			return
+			return true
 		}
 	}
+	return false
 }
 
 func stringNode(value string) *yaml.Node {
@@ -375,6 +386,11 @@ func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool,
 	if err != nil {
 		return nil, false, err
 	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, err
+	}
+	config.mode = info.Mode()
 	if len(bytes.TrimSpace(data)) == 0 {
 		return config, strict, nil
 	}
