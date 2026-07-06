@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -100,29 +102,66 @@ func discoverContexts(home string) (contextList, error) {
 }
 
 func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
-	kube, err := loadDefaultConfig(filepath.Join(home, ".kube", "config"), kubernetesConfig)
+	kube, err := findConfigs(filepath.Join(home, ".kube"), kubernetesConfig)
 	if err != nil {
 		return nil, nil, err
 	}
-	talos, err := loadDefaultConfig(filepath.Join(home, ".talos", "config"), talosConfig)
+	talos, err := findConfigs(filepath.Join(home, ".talos"), talosConfig)
 	if err != nil {
 		return nil, nil, err
 	}
 	return kube, talos, nil
 }
 
-func loadDefaultConfig(path string, kind configKind) ([]*clientConfig, error) {
-	config, recognized, err := loadConfig(path, kind, true)
+func findConfigs(root string, kind configKind) ([]*clientConfig, error) {
+	info, err := os.Stat(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []*clientConfig{}, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("stat %s: %w", root, err)
 	}
-	if !recognized {
-		return []*clientConfig{}, nil
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", root)
 	}
-	return []*clientConfig{config}, nil
+
+	configs := make([]*clientConfig, 0, 1)
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if kind == kubernetesConfig {
+				relative, err := filepath.Rel(root, path)
+				if err != nil {
+					return err
+				}
+				if relative == "cache" || relative == "http-cache" {
+					return fs.SkipDir
+				}
+			}
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		config, recognized, err := loadConfig(path, kind, likelyConfigFile(path))
+		if err != nil {
+			return err
+		}
+		if recognized {
+			configs = append(configs, config)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scan %s: %w", root, err)
+	}
+	return configs, nil
 }
 
 func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool, error) {
@@ -186,6 +225,15 @@ func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool,
 		return nil, false, nil
 	}
 	return config, true, nil
+}
+
+func likelyConfigFile(path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "config", "kubeconfig", "talosconfig":
+		return true
+	default:
+		return false
+	}
 }
 
 func looksLikeClientConfig(mapping *yaml.Node, kind configKind) bool {
