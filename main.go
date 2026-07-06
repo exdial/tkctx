@@ -204,7 +204,7 @@ func switchContext(home, requested string) error {
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", config.path, err)
 		}
-		if err := os.WriteFile(config.path, data, config.mode.Perm()); err != nil {
+		if err := atomicWriteFile(config.path, data, config.mode); err != nil {
 			return fmt.Errorf("write %s: %w", config.path, err)
 		}
 	}
@@ -558,4 +558,38 @@ func dereference(node *yaml.Node) *yaml.Node {
 func isNull(node *yaml.Node) bool {
 	node = dereference(node)
 	return node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!null"
+}
+
+func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
+	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-")
+	if err != nil {
+		return err
+	}
+	temporaryName := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(temporaryName)
+		}
+	}()
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Chmod(mode.Perm()); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryName, path); err != nil {
+		return err
+	}
+	removeTemporary = false
+	return nil
 }
