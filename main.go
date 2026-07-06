@@ -380,10 +380,16 @@ func (config *clientConfig) importContext(source *clientConfig, canonical, reque
 	if config.kind != source.kind {
 		return "", errors.New("cannot import a context from another config kind")
 	}
-	if config.kind != talosConfig {
-		return "", errors.New("cross-file Kubernetes context import is not supported yet")
+	var changed bool
+	var err error
+	switch config.kind {
+	case kubernetesConfig:
+		changed, err = importKubernetesContext(config, source, actual)
+	case talosConfig:
+		changed, err = importTalosContext(config, source, actual)
+	default:
+		err = errors.New("unknown config kind")
 	}
-	changed, err := importTalosContext(config, source, actual)
 	if err != nil {
 		return "", err
 	}
@@ -392,6 +398,114 @@ func (config *clientConfig) importContext(source *clientConfig, canonical, reque
 	}
 	config.dirty = changed || config.dirty
 	return actual, nil
+}
+
+func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name string) (bool, error) {
+	destination, err := rootMapping(&destinationConfig.root)
+	if err != nil {
+		return false, err
+	}
+	source, err := rootMapping(&sourceConfig.root)
+	if err != nil {
+		return false, err
+	}
+	sourceContext, err := namedSequenceItem(source, "contexts", name)
+	if err != nil {
+		return false, err
+	}
+	if sourceContext == nil {
+		return false, fmt.Errorf("Kubernetes context %q has no definition", name)
+	}
+	contextMapping := dereference(mappingValue(sourceContext, "context"))
+	if contextMapping == nil || contextMapping.Kind != yaml.MappingNode {
+		return false, fmt.Errorf("Kubernetes context %q has no context mapping", name)
+	}
+
+	changed := false
+	for _, reference := range []struct {
+		collection string
+		key        string
+	}{
+		{collection: "clusters", key: "cluster"},
+		{collection: "users", key: "user"},
+	} {
+		referenceNode := dereference(mappingValue(contextMapping, reference.key))
+		if referenceNode == nil || referenceNode.Kind != yaml.ScalarNode || referenceNode.Value == "" {
+			continue
+		}
+		definition, err := namedSequenceItem(source, reference.collection, referenceNode.Value)
+		if err != nil {
+			return false, err
+		}
+		if definition == nil {
+			continue
+		}
+		imported, err := upsertNamedSequenceItem(destination, reference.collection, referenceNode.Value, definition)
+		if err != nil {
+			return false, err
+		}
+		changed = imported || changed
+	}
+	contextChanged, err := upsertNamedSequenceItem(destination, "contexts", name, sourceContext)
+	if err != nil {
+		return false, err
+	}
+	return contextChanged || changed, nil
+}
+
+func namedSequenceItem(mapping *yaml.Node, collection, name string) (*yaml.Node, error) {
+	sequence, err := sequenceCollection(mapping, collection, false)
+	if err != nil || sequence == nil {
+		return nil, err
+	}
+	for _, item := range sequence.Content {
+		item = dereference(item)
+		if item == nil || item.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s entries must be mappings", collection)
+		}
+		nameNode := dereference(mappingValue(item, "name"))
+		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
+			return item, nil
+		}
+	}
+	return nil, nil
+}
+
+func upsertNamedSequenceItem(mapping *yaml.Node, collection, name string, source *yaml.Node) (bool, error) {
+	sequence, err := sequenceCollection(mapping, collection, true)
+	if err != nil {
+		return false, err
+	}
+	for index, item := range sequence.Content {
+		item = dereference(item)
+		if item == nil || item.Kind != yaml.MappingNode {
+			return false, fmt.Errorf("%s entries must be mappings", collection)
+		}
+		nameNode := dereference(mappingValue(item, "name"))
+		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
+			sequence.Content[index] = source
+			return true, nil
+		}
+	}
+	sequence.Content = append(sequence.Content, source)
+	return true, nil
+}
+
+func sequenceCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node, error) {
+	index := mappingValueIndex(mapping, key)
+	if index < 0 {
+		if !create {
+			return nil, nil
+		}
+		node := sequenceNode()
+		mapping.Content = append(mapping.Content, stringNode(key), node)
+		return node, nil
+	}
+	node := dereference(mapping.Content[index+1])
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be a sequence", key)
+	}
+	return node, nil
 }
 
 func importTalosContext(destinationConfig, sourceConfig *clientConfig, name string) (bool, error) {
