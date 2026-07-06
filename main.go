@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -36,6 +37,12 @@ type clientConfig struct {
 	kind     configKind
 	root     yaml.Node
 	contexts map[string][]string
+}
+
+type contextSummary struct {
+	Name       string
+	Kubernetes bool
+	Talos      bool
 }
 
 type contextGroups struct {
@@ -67,7 +74,7 @@ func run(args []string, home string, stdout io.Writer) error {
 		}
 		encoder := yaml.NewEncoder(stdout)
 		encoder.SetIndent(2)
-		if err := encoder.Encode(contexts); err != nil {
+		if err := encoder.Encode(groupContexts(contexts)); err != nil {
 			return fmt.Errorf("write context list: %w", err)
 		}
 		return encoder.Close()
@@ -79,26 +86,60 @@ func run(args []string, home string, stdout io.Writer) error {
 	}
 }
 
-func discoverContexts(home string) (contextList, error) {
+func groupContexts(contexts []contextSummary) contextList {
 	groups := contextGroups{
 		Talos: make([]string, 0),
 		Kube:  make([]string, 0),
 	}
+	for _, context := range contexts {
+		if context.Talos {
+			groups.Talos = append(groups.Talos, context.Name)
+		}
+		if context.Kubernetes {
+			groups.Kube = append(groups.Kube, context.Name)
+		}
+	}
+	return contextList{Contexts: groups}
+}
+
+func discoverContexts(home string) ([]contextSummary, error) {
 	kubeConfigs, talosConfigs, err := loadConfigs(home)
 	if err != nil {
-		return contextList{}, err
+		return nil, err
 	}
+	byName := make(map[string]contextSummary, contextCount(kubeConfigs)+contextCount(talosConfigs))
 	for _, config := range kubeConfigs {
 		for name := range config.contexts {
-			groups.Kube = append(groups.Kube, name)
+			context := byName[name]
+			context.Name = name
+			context.Kubernetes = true
+			byName[name] = context
 		}
 	}
 	for _, config := range talosConfigs {
 		for name := range config.contexts {
-			groups.Talos = append(groups.Talos, name)
+			context := byName[name]
+			context.Name = name
+			context.Talos = true
+			byName[name] = context
 		}
 	}
-	return contextList{Contexts: groups}, nil
+	contexts := make([]contextSummary, 0, len(byName))
+	for _, context := range byName {
+		contexts = append(contexts, context)
+	}
+	sort.Slice(contexts, func(i, j int) bool {
+		return contexts[i].Name < contexts[j].Name
+	})
+	return contexts, nil
+}
+
+func contextCount(configs []*clientConfig) int {
+	count := 0
+	for _, config := range configs {
+		count += len(config.contexts)
+	}
+	return count
 }
 
 func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
