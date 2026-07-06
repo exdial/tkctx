@@ -81,6 +81,15 @@ func run(args []string, home string, stdout io.Writer) error {
 	case len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help"):
 		_, err := io.WriteString(stdout, helpText)
 		return err
+	case len(args) == 1:
+		if args[0] == "" {
+			return errors.New("context name must not be empty")
+		}
+		if err := switchContext(home, args[0]); err != nil {
+			return err
+		}
+		_, err := fmt.Fprintf(stdout, "Switched to context %q.\n", clusterName(args[0]))
+		return err
 	default:
 		return errors.New("usage: tkctx [<context>]")
 	}
@@ -140,6 +149,132 @@ func contextCount(configs []*clientConfig) int {
 		count += len(config.contexts)
 	}
 	return count
+}
+
+func switchContext(home, requested string) error {
+	canonical := clusterName(requested)
+	kubeConfigs, talosConfigs, err := loadConfigs(home)
+	if err != nil {
+		return err
+	}
+	kubeMatches := configsWithContext(kubeConfigs, canonical)
+	talosMatches := configsWithContext(talosConfigs, canonical)
+	if len(kubeMatches) == 0 && len(talosMatches) == 0 {
+		return fmt.Errorf("context %q not found", requested)
+	}
+
+	pending := make([]*clientConfig, 0, 2)
+	for _, selection := range []struct {
+		configs []*clientConfig
+		matches []*clientConfig
+		path    string
+	}{
+		{configs: kubeConfigs, matches: kubeMatches, path: filepath.Join(home, ".kube", "config")},
+		{configs: talosConfigs, matches: talosMatches, path: filepath.Join(home, ".talos", "config")},
+	} {
+		if len(selection.matches) == 0 {
+			continue
+		}
+		active := clientConfigAtPath(selection.configs, selection.path)
+		if active == nil {
+			return fmt.Errorf("context %q is not available in the default config", requested)
+		}
+		if _, ok := active.contexts[canonical]; !ok {
+			return fmt.Errorf("context %q is not available in the default config", requested)
+		}
+		if err := active.setCurrent(active.contextName(canonical, requested)); err != nil {
+			return err
+		}
+		pending = append(pending, active)
+	}
+
+	for _, config := range pending {
+		data, err := yaml.Marshal(&config.root)
+		if err != nil {
+			return fmt.Errorf("encode %s: %w", config.path, err)
+		}
+		if err := os.WriteFile(config.path, data, 0o600); err != nil {
+			return fmt.Errorf("write %s: %w", config.path, err)
+		}
+	}
+	return nil
+}
+
+func configsWithContext(configs []*clientConfig, name string) []*clientConfig {
+	matches := make([]*clientConfig, 0, 1)
+	for _, config := range configs {
+		if _, ok := config.contexts[name]; ok {
+			matches = append(matches, config)
+		}
+	}
+	return matches
+}
+
+func clientConfigAtPath(configs []*clientConfig, path string) *clientConfig {
+	path = filepath.Clean(path)
+	for _, config := range configs {
+		if filepath.Clean(config.path) == path {
+			return config
+		}
+	}
+	return nil
+}
+
+func (config *clientConfig) contextName(canonical, requested string) string {
+	candidates := config.contexts[canonical]
+	for _, candidate := range candidates {
+		if candidate == requested {
+			return candidate
+		}
+	}
+	mapping, err := rootMapping(&config.root)
+	if err == nil {
+		current := dereference(mappingValue(mapping, config.currentKey()))
+		if current != nil && current.Kind == yaml.ScalarNode {
+			for _, candidate := range candidates {
+				if candidate == current.Value {
+					return candidate
+				}
+			}
+		}
+	}
+	for _, candidate := range candidates {
+		if candidate == canonical {
+			return candidate
+		}
+	}
+	return candidates[0]
+}
+
+func (config *clientConfig) setCurrent(name string) error {
+	mapping, err := rootMapping(&config.root)
+	if err != nil {
+		return err
+	}
+	setMappingString(mapping, config.currentKey(), name)
+	return nil
+}
+
+func (config *clientConfig) currentKey() string {
+	if config.kind == kubernetesConfig {
+		return "current-context"
+	}
+	return "context"
+}
+
+func setMappingString(mapping *yaml.Node, key, value string) {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		keyNode := dereference(mapping.Content[index])
+		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
+			mapping.Content[index+1] = stringNode(value)
+			return
+		}
+	}
+	mapping.Content = append(mapping.Content, stringNode(key), stringNode(value))
+}
+
+func stringNode(value string) *yaml.Node {
+	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
 
 func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
