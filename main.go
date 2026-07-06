@@ -21,8 +21,30 @@ const helpText = `tkctx switches Kubernetes and Talos contexts together.
 Usage:
   tkctx
   tkctx <context>
+  tkctx completion bash
 
 With no arguments, tkctx prints all discovered contexts as YAML.
+`
+
+const bashCompletion = `_tkctx_completion()
+{
+    local cur candidate
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+
+    if (( COMP_CWORD == 1 )); then
+        if [[ completion == "$cur"* ]]; then
+            COMPREPLY+=("completion")
+        fi
+
+        while IFS= read -r candidate; do
+            COMPREPLY+=("$candidate")
+        done < <("${COMP_WORDS[0]}" __complete "$cur")
+    elif (( COMP_CWORD == 2 )) && [[ "${COMP_WORDS[1]}" == completion ]]; then
+        [[ bash == "$cur"* ]] && COMPREPLY+=("bash")
+    fi
+}
+complete -F _tkctx_completion tkctx
 `
 
 type configKind int
@@ -83,6 +105,31 @@ func run(args []string, home string, stdout io.Writer) error {
 	case len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help"):
 		_, err := io.WriteString(stdout, helpText)
 		return err
+	case len(args) >= 1 && args[0] == "__complete":
+		if len(args) > 2 {
+			return errors.New("internal completion accepts at most one prefix")
+		}
+		prefix := ""
+		if len(args) == 2 {
+			prefix = args[1]
+		}
+		contexts, err := discoverContexts(home)
+		if err != nil {
+			return err
+		}
+		for _, context := range contexts {
+			if strings.HasPrefix(context.Name, prefix) {
+				if _, err := fmt.Fprintln(stdout, context.Name); err != nil {
+					return fmt.Errorf("write completion candidates: %w", err)
+				}
+			}
+		}
+		return nil
+	case len(args) == 2 && args[0] == "completion" && args[1] == "bash":
+		_, err := io.WriteString(stdout, bashCompletion)
+		return err
+	case len(args) >= 1 && args[0] == "completion":
+		return errors.New("usage: tkctx completion bash")
 	case len(args) == 1:
 		if args[0] == "" {
 			return errors.New("context name must not be empty")
