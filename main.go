@@ -172,10 +172,16 @@ func switchContext(home, requested string) error {
 		{configs: kubeConfigs, matches: kubeMatches, path: filepath.Join(home, ".kube", "config")},
 		{configs: talosConfigs, matches: talosMatches, path: filepath.Join(home, ".talos", "config")},
 	} {
+		active := clientConfigAtPath(selection.configs, selection.path)
 		if len(selection.matches) == 0 {
+			if active != nil {
+				if err := active.unsetCurrent(); err != nil {
+					return err
+				}
+				pending = append(pending, active)
+			}
 			continue
 		}
-		active := clientConfigAtPath(selection.configs, selection.path)
 		if active == nil {
 			return fmt.Errorf("context %q is not available in the default config", requested)
 		}
@@ -255,6 +261,15 @@ func (config *clientConfig) setCurrent(name string) error {
 	return nil
 }
 
+func (config *clientConfig) unsetCurrent() error {
+	mapping, err := rootMapping(&config.root)
+	if err != nil {
+		return err
+	}
+	removeMappingValue(mapping, config.currentKey())
+	return nil
+}
+
 func (config *clientConfig) currentKey() string {
 	if config.kind == kubernetesConfig {
 		return "current-context"
@@ -271,6 +286,16 @@ func setMappingString(mapping *yaml.Node, key, value string) {
 		}
 	}
 	mapping.Content = append(mapping.Content, stringNode(key), stringNode(value))
+}
+
+func removeMappingValue(mapping *yaml.Node, key string) {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		keyNode := dereference(mapping.Content[index])
+		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
+			mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
+			return
+		}
+	}
 }
 
 func stringNode(value string) *yaml.Node {
