@@ -491,7 +491,7 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 			return false, err
 		}
 		if definition == nil {
-			continue
+			return false, fmt.Errorf("Kubernetes context %q references missing %s entry %q", name, reference.collection, originalName)
 		}
 		definition, err = materializeYAMLNode(definition)
 		if err != nil {
