@@ -299,21 +299,19 @@ func switchContext(home, name string) error {
 		pending = append(pending, active)
 	}
 
-	return persistPendingConfigs(pending)
-}
-
-func persistPendingConfigs(pending []*clientConfig) error {
 	encoded := make(map[*clientConfig][]byte, len(pending))
 	for _, config := range pending {
 		if !config.dirty {
 			continue
 		}
+
 		data, err := config.encode()
 		if err != nil {
 			return err
 		}
 		encoded[config] = data
 	}
+
 	for _, config := range pending {
 		data, ok := encoded[config]
 		if !ok {
@@ -323,51 +321,7 @@ func persistPendingConfigs(pending []*clientConfig) error {
 			return fmt.Errorf("write %s: %w", config.path, err)
 		}
 	}
-	return nil
-}
 
-func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
-	target, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, os.ErrNotExist) {
-		if info, lstatErr := os.Lstat(path); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("refusing to replace dangling symlink %s", path)
-		} else if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
-			return lstatErr
-		}
-		target = path
-	} else if err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-")
-	if err != nil {
-		return err
-	}
-	temporaryName := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		if removeTemporary {
-			_ = os.Remove(temporaryName)
-		}
-	}()
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Chmod(mode.Perm()); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryName, target); err != nil {
-		return err
-	}
-	removeTemporary = false
 	return nil
 }
 
@@ -1352,4 +1306,52 @@ func dereference(node *yaml.Node) *yaml.Node {
 func isNull(node *yaml.Node) bool {
 	node = dereference(node)
 	return node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!null"
+}
+
+func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if info, lstatErr := os.Lstat(path); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to replace dangling symlink %s", path)
+		} else if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
+			return lstatErr
+		}
+		target = path
+	} else if err != nil {
+		return err
+	}
+
+	temporary, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-")
+	if err != nil {
+		return err
+	}
+	temporaryName := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(temporaryName)
+		}
+	}()
+
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Chmod(mode.Perm()); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
+	}
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryName, target); err != nil {
+		return err
+	}
+
+	removeTemporary = false
+	return nil
 }
