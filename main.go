@@ -444,6 +444,7 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 			continue
 		}
 		definition = cloneYAMLTree(definition)
+		rebaseKubernetesPaths(definition, reference.collection, sourceConfig.path)
 		importedName, imported, err := importKubernetesDependency(destination, reference.collection, originalName, name, definition)
 		if err != nil {
 			return false, err
@@ -491,6 +492,26 @@ func importKubernetesDependency(destination *yaml.Node, collection, name, contex
 		if yamlNodesEqual(existingCandidate, renamed) {
 			return candidate, false, nil
 		}
+	}
+}
+
+func rebaseKubernetesPaths(definition *yaml.Node, collection, sourcePath string) {
+	bodyKey := "cluster"
+	pathKeys := []string{"certificate-authority"}
+	if collection == "users" {
+		bodyKey = "user"
+		pathKeys = []string{"client-certificate", "client-key", "tokenFile"}
+	}
+	body := dereference(mappingValue(definition, bodyKey))
+	if body == nil || body.Kind != yaml.MappingNode {
+		return
+	}
+	for _, key := range pathKeys {
+		value := dereference(mappingValue(body, key))
+		if value == nil || value.Kind != yaml.ScalarNode || value.Value == "" || filepath.IsAbs(value.Value) {
+			continue
+		}
+		setMappingString(body, key, filepath.Clean(filepath.Join(filepath.Dir(sourcePath), value.Value)))
 	}
 }
 
