@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -416,7 +417,8 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 	if sourceContext == nil {
 		return false, fmt.Errorf("Kubernetes context %q has no definition", name)
 	}
-	contextMapping := dereference(mappingValue(sourceContext, "context"))
+	contextNode := cloneYAMLTree(sourceContext)
+	contextMapping := dereference(mappingValue(contextNode, "context"))
 	if contextMapping == nil || contextMapping.Kind != yaml.MappingNode {
 		return false, fmt.Errorf("Kubernetes context %q has no context mapping", name)
 	}
@@ -433,24 +435,87 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 		if referenceNode == nil || referenceNode.Kind != yaml.ScalarNode || referenceNode.Value == "" {
 			continue
 		}
-		definition, err := namedSequenceItem(source, reference.collection, referenceNode.Value)
+		originalName := referenceNode.Value
+		definition, err := namedSequenceItem(source, reference.collection, originalName)
 		if err != nil {
 			return false, err
 		}
 		if definition == nil {
 			continue
 		}
-		imported, err := upsertNamedSequenceItem(destination, reference.collection, referenceNode.Value, definition)
+		definition = cloneYAMLTree(definition)
+		importedName, imported, err := importKubernetesDependency(destination, reference.collection, originalName, name, definition)
 		if err != nil {
 			return false, err
 		}
+		if importedName != originalName {
+			setMappingString(contextMapping, reference.key, importedName)
+		}
 		changed = imported || changed
 	}
-	contextChanged, err := upsertNamedSequenceItem(destination, "contexts", name, sourceContext)
+	contextChanged, err := upsertNamedSequenceItem(destination, "contexts", name, contextNode)
 	if err != nil {
 		return false, err
 	}
 	return contextChanged || changed, nil
+}
+
+func importKubernetesDependency(destination *yaml.Node, collection, name, contextName string, definition *yaml.Node) (string, bool, error) {
+	existing, err := namedSequenceItem(destination, collection, name)
+	if err != nil {
+		return "", false, err
+	}
+	if existing == nil {
+		changed, err := upsertNamedSequenceItem(destination, collection, name, definition)
+		return name, changed, err
+	}
+	if yamlNodesEqual(existing, definition) {
+		return name, false, nil
+	}
+	base := name + "@" + clusterName(contextName)
+	for suffix := 1; ; suffix++ {
+		candidate := base
+		if suffix > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		renamed := cloneYAMLTree(definition)
+		setMappingString(renamed, "name", candidate)
+		existingCandidate, err := namedSequenceItem(destination, collection, candidate)
+		if err != nil {
+			return "", false, err
+		}
+		if existingCandidate == nil {
+			changed, err := upsertNamedSequenceItem(destination, collection, candidate, renamed)
+			return candidate, changed, err
+		}
+		if yamlNodesEqual(existingCandidate, renamed) {
+			return candidate, false, nil
+		}
+	}
+}
+
+func cloneYAMLTree(node *yaml.Node) *yaml.Node {
+	if node == nil {
+		return nil
+	}
+	clone := *node
+	clone.Content = make([]*yaml.Node, len(node.Content))
+	for index, child := range node.Content {
+		clone.Content[index] = cloneYAMLTree(child)
+	}
+	return &clone
+}
+
+func yamlNodesEqual(first, second *yaml.Node) bool {
+	var firstValue interface{}
+	if first == nil || first.Decode(&firstValue) != nil {
+		return false
+	}
+	var secondValue interface{}
+	if second == nil || second.Decode(&secondValue) != nil {
+		return false
+	}
+	return reflect.DeepEqual(firstValue, secondValue)
 }
 
 func namedSequenceItem(mapping *yaml.Node, collection, name string) (*yaml.Node, error) {
@@ -483,6 +548,9 @@ func upsertNamedSequenceItem(mapping *yaml.Node, collection, name string, source
 		}
 		nameNode := dereference(mappingValue(item, "name"))
 		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
+			if yamlNodesEqual(item, source) {
+				return false, nil
+			}
 			sequence.Content[index] = source
 			return true, nil
 		}
@@ -567,6 +635,9 @@ func upsertMappingEntry(mapping, keyNode, valueNode *yaml.Node) bool {
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		existingKey := dereference(mapping.Content[index])
 		if existingKey != nil && existingKey.Kind == yaml.ScalarNode && existingKey.Value == key.Value {
+			if yamlNodesEqual(existingKey, keyNode) && yamlNodesEqual(mapping.Content[index+1], valueNode) {
+				return false
+			}
 			mapping.Content[index] = keyNode
 			mapping.Content[index+1] = valueNode
 			return true
