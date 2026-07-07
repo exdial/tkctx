@@ -331,11 +331,17 @@ func defaultClientConfig(configs []*clientConfig, path string, kind configKind) 
 func clientConfigAtPath(configs []*clientConfig, path string) *clientConfig {
 	path = filepath.Clean(path)
 	for _, config := range configs {
-		if filepath.Clean(config.path) == path {
+		if filepath.Clean(config.path) == path || sameFile(config.path, path) {
 			return config
 		}
 	}
 	return nil
+}
+
+func sameFile(first, second string) bool {
+	firstInfo, firstErr := os.Stat(first)
+	secondInfo, secondErr := os.Stat(second)
+	return firstErr == nil && secondErr == nil && os.SameFile(firstInfo, secondInfo)
 }
 
 func preferredContextConfig(matches []*clientConfig, active *clientConfig) *clientConfig {
@@ -891,14 +897,19 @@ func findConfigs(root string, kind configKind) ([]*clientConfig, error) {
 		return nil, fmt.Errorf("%s is not a directory", root)
 	}
 
+	scanRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", root, err)
+	}
 	configs := make([]*clientConfig, 0, 1)
-	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+	seen := make(map[string]struct{})
+	err = filepath.WalkDir(scanRoot, func(path string, entry fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() {
 			if kind == kubernetesConfig {
-				relative, err := filepath.Rel(root, path)
+				relative, err := filepath.Rel(scanRoot, path)
 				if err != nil {
 					return err
 				}
@@ -908,18 +919,34 @@ func findConfigs(root string, kind configKind) ([]*clientConfig, error) {
 			}
 			return nil
 		}
-		info, err := entry.Info()
+		fileInfo, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() {
+		if !fileInfo.Mode().IsRegular() {
 			return nil
 		}
-		config, recognized, err := loadConfig(path, kind, likelyConfigFile(path))
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		if _, duplicate := seen[resolved]; duplicate {
+			return nil
+		}
+		relative, err := filepath.Rel(scanRoot, path)
+		if err != nil {
+			return err
+		}
+		logicalPath := filepath.Join(root, relative)
+		config, recognized, err := loadConfig(logicalPath, kind, likelyConfigFile(logicalPath))
 		if err != nil {
 			return err
 		}
 		if recognized {
+			seen[resolved] = struct{}{}
 			configs = append(configs, config)
 		}
 		return nil
@@ -1129,7 +1156,13 @@ func isNull(node *yaml.Node) bool {
 }
 
 func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
-	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".tmp-")
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		target = path
+	} else if err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-")
 	if err != nil {
 		return err
 	}
@@ -1155,7 +1188,7 @@ func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
 	if err := temporary.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temporaryName, path); err != nil {
+	if err := os.Rename(temporaryName, target); err != nil {
 		return err
 	}
 	removeTemporary = false
