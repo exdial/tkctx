@@ -87,9 +87,9 @@ type clientConfig struct {
 }
 
 type contextSummary struct {
-	Name       string
-	Kubernetes bool
-	Talos      bool
+	Name       string `yaml:"name"`
+	Kubernetes bool   `yaml:"kubernetes"`
+	Talos      bool   `yaml:"talos"`
 }
 
 type contextGroups struct {
@@ -119,23 +119,29 @@ func run(args []string, home string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
+
 		encoder := yaml.NewEncoder(stdout)
 		encoder.SetIndent(2)
 		if err := encoder.Encode(groupContexts(contexts)); err != nil {
 			return fmt.Errorf("write context list: %w", err)
 		}
+
 		return encoder.Close()
+
 	case len(args) == 1 && (args[0] == "-h" || args[0] == "--help" || args[0] == "help"):
 		_, err := io.WriteString(stdout, helpText)
 		return err
+
 	case len(args) >= 1 && args[0] == "__complete":
 		if len(args) > 2 {
 			return errors.New("internal completion accepts at most one prefix")
 		}
+
 		prefix := ""
 		if len(args) == 2 {
 			prefix = args[1]
 		}
+
 		contexts, err := discoverContexts(home)
 		if err != nil {
 			return err
@@ -147,7 +153,9 @@ func run(args []string, home string, stdout io.Writer) error {
 				}
 			}
 		}
+
 		return nil
+
 	case len(args) == 2 && args[0] == "completion":
 		var completion string
 		switch args[1] {
@@ -160,8 +168,10 @@ func run(args []string, home string, stdout io.Writer) error {
 		}
 		_, err := io.WriteString(stdout, completion)
 		return err
+
 	case len(args) >= 1 && args[0] == "completion":
 		return errors.New("usage: tkctx completion <bash|zsh>")
+
 	case len(args) == 1:
 		if args[0] == "" {
 			return errors.New("context name must not be empty")
@@ -171,6 +181,7 @@ func run(args []string, home string, stdout io.Writer) error {
 		}
 		_, err := fmt.Fprintf(stdout, "Switched to context %q.\n", clusterName(args[0]))
 		return err
+
 	default:
 		return errors.New("usage: tkctx [<context> | completion <bash|zsh>]")
 	}
@@ -197,6 +208,7 @@ func discoverContexts(home string) ([]contextSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+
 	byName := make(map[string]contextSummary, contextCount(kubeConfigs)+contextCount(talosConfigs))
 	for _, config := range kubeConfigs {
 		for name := range config.contexts {
@@ -214,6 +226,7 @@ func discoverContexts(home string) ([]contextSummary, error) {
 			byName[name] = context
 		}
 	}
+
 	contexts := make([]contextSummary, 0, len(byName))
 	for _, context := range byName {
 		contexts = append(contexts, context)
@@ -221,52 +234,90 @@ func discoverContexts(home string) ([]contextSummary, error) {
 	sort.Slice(contexts, func(i, j int) bool {
 		return contexts[i].Name < contexts[j].Name
 	})
+
 	return contexts, nil
 }
 
-func contextCount(configs []*clientConfig) int {
-	count := 0
-	for _, config := range configs {
-		count += len(config.contexts)
-	}
-	return count
-}
+func switchContext(home, name string) error {
+	requestedName := name
+	name = clusterName(name)
 
-func switchContext(home, requested string) error {
-	canonical := clusterName(requested)
 	kubeConfigs, talosConfigs, err := loadConfigs(home)
 	if err != nil {
 		return err
 	}
-	kubeMatches := configsWithContext(kubeConfigs, canonical)
-	talosMatches := configsWithContext(talosConfigs, canonical)
+
+	kubeMatches := configsWithContext(kubeConfigs, name)
+	talosMatches := configsWithContext(talosConfigs, name)
 	if len(kubeMatches) == 0 && len(talosMatches) == 0 {
-		return fmt.Errorf("context %q not found", requested)
+		return fmt.Errorf("context %q not found", requestedName)
 	}
 
 	pending := make([]*clientConfig, 0, 2)
-	kubeActive, err := prepareContextSwitch(kubeConfigs, kubeMatches, filepath.Join(home, ".kube", "config"), kubernetesConfig, canonical, requested)
-	if err != nil {
-		return fmt.Errorf("activate Kubernetes context %q: %w", requested, err)
-	}
-	if kubeActive != nil {
-		pending = append(pending, kubeActive)
-	}
-	talosActive, err := prepareContextSwitch(talosConfigs, talosMatches, filepath.Join(home, ".talos", "config"), talosConfig, canonical, requested)
-	if err != nil {
-		return fmt.Errorf("activate Talos context %q: %w", requested, err)
-	}
-	if talosActive != nil {
-		pending = append(pending, talosActive)
+
+	kubeDefaultPath := filepath.Join(home, ".kube", "config")
+	if len(kubeMatches) > 0 {
+		active, err := defaultClientConfig(kubeConfigs, kubeDefaultPath, kubernetesConfig)
+		if err != nil {
+			return fmt.Errorf("activate Kubernetes context %q: %w", requestedName, err)
+		}
+
+		source, err := preferredContextConfig(kubeMatches, active, name, requestedName)
+		if err != nil {
+			return fmt.Errorf("activate Kubernetes context %q: %w", requestedName, err)
+		}
+		actualName, err := active.importContext(source, name, requestedName)
+		if err != nil {
+			return fmt.Errorf("activate Kubernetes context %q: %w", requestedName, err)
+		}
+		active.setCurrent(actualName)
+		pending = append(pending, active)
+	} else if active := clientConfigAtPath(kubeConfigs, kubeDefaultPath); active != nil {
+		active.unsetCurrent()
+		pending = append(pending, active)
 	}
 
+	talosDefaultPath := filepath.Join(home, ".talos", "config")
+	if len(talosMatches) > 0 {
+		active, err := defaultClientConfig(talosConfigs, talosDefaultPath, talosConfig)
+		if err != nil {
+			return fmt.Errorf("activate Talos context %q: %w", requestedName, err)
+		}
+
+		source, err := preferredContextConfig(talosMatches, active, name, requestedName)
+		if err != nil {
+			return fmt.Errorf("activate Talos context %q: %w", requestedName, err)
+		}
+		actualName, err := active.importContext(source, name, requestedName)
+		if err != nil {
+			return fmt.Errorf("activate Talos context %q: %w", requestedName, err)
+		}
+		active.setCurrent(actualName)
+		pending = append(pending, active)
+	} else if active := clientConfigAtPath(talosConfigs, talosDefaultPath); active != nil {
+		active.unsetCurrent()
+		pending = append(pending, active)
+	}
+
+	return persistPendingConfigs(pending)
+}
+
+func persistPendingConfigs(pending []*clientConfig) error {
+	encoded := make(map[*clientConfig][]byte, len(pending))
 	for _, config := range pending {
 		if !config.dirty {
 			continue
 		}
-		data, err := yaml.Marshal(&config.root)
+		data, err := config.encode()
 		if err != nil {
-			return fmt.Errorf("encode %s: %w", config.path, err)
+			return err
+		}
+		encoded[config] = data
+	}
+	for _, config := range pending {
+		data, ok := encoded[config]
+		if !ok {
+			continue
 		}
 		if err := atomicWriteFile(config.path, data, config.mode); err != nil {
 			return fmt.Errorf("write %s: %w", config.path, err)
@@ -275,32 +326,57 @@ func switchContext(home, requested string) error {
 	return nil
 }
 
-func prepareContextSwitch(configs, matches []*clientConfig, path string, kind configKind, canonical, requested string) (*clientConfig, error) {
-	if len(matches) == 0 {
-		active := clientConfigAtPath(configs, path)
-		if active != nil {
-			if err := active.unsetCurrent(); err != nil {
-				return nil, err
-			}
+func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		if info, lstatErr := os.Lstat(path); lstatErr == nil && info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("refusing to replace dangling symlink %s", path)
+		} else if lstatErr != nil && !errors.Is(lstatErr, os.ErrNotExist) {
+			return lstatErr
 		}
-		return active, nil
+		target = path
+	} else if err != nil {
+		return err
 	}
-	active, err := defaultClientConfig(configs, path, kind)
+	temporary, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	source, err := preferredContextConfig(matches, active, canonical, requested)
-	if err != nil {
-		return nil, err
+	temporaryName := temporary.Name()
+	removeTemporary := true
+	defer func() {
+		if removeTemporary {
+			_ = os.Remove(temporaryName)
+		}
+	}()
+	if _, err := temporary.Write(data); err != nil {
+		_ = temporary.Close()
+		return err
 	}
-	actual, err := active.importContext(source, canonical, requested)
-	if err != nil {
-		return nil, err
+	if err := temporary.Chmod(mode.Perm()); err != nil {
+		_ = temporary.Close()
+		return err
 	}
-	if err := active.setCurrent(actual); err != nil {
-		return nil, err
+	if err := temporary.Sync(); err != nil {
+		_ = temporary.Close()
+		return err
 	}
-	return active, nil
+	if err := temporary.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(temporaryName, target); err != nil {
+		return err
+	}
+	removeTemporary = false
+	return nil
+}
+
+func contextCount(configs []*clientConfig) int {
+	count := 0
+	for _, config := range configs {
+		count += len(config.contexts)
+	}
+	return count
 }
 
 func configsWithContext(configs []*clientConfig, name string) []*clientConfig {
@@ -321,6 +397,18 @@ func defaultClientConfig(configs []*clientConfig, path string, kind configKind) 
 		}
 		return config, nil
 	}
+
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 {
+			if _, statErr := os.Stat(path); errors.Is(statErr, os.ErrNotExist) {
+				return nil, fmt.Errorf("default config %s is a dangling symlink", path)
+			}
+		}
+		return nil, fmt.Errorf("default config %s exists but was not recognized", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("inspect default config %s: %w", path, err)
+	}
+
 	return &clientConfig{
 		path:     path,
 		kind:     kind,
@@ -347,10 +435,28 @@ func sameFile(first, second string) bool {
 	return firstErr == nil && secondErr == nil && os.SameFile(firstInfo, secondInfo)
 }
 
+func newClientConfigRoot(kind configKind) yaml.Node {
+	mapping := mappingNode()
+	root := yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{mapping}}
+	if kind == kubernetesConfig {
+		mapping.Content = append(mapping.Content,
+			stringNode("apiVersion"), stringNode("v1"),
+			stringNode("kind"), stringNode("Config"),
+			stringNode("clusters"), sequenceNode(),
+			stringNode("users"), sequenceNode(),
+			stringNode("contexts"), sequenceNode(),
+		)
+	} else {
+		mapping.Content = append(mapping.Content, stringNode("contexts"), mappingNode())
+	}
+	return root
+}
+
 func preferredContextConfig(matches []*clientConfig, active *clientConfig, canonical, requested string) (*clientConfig, error) {
 	nested := make([]*clientConfig, 0, len(matches))
 	exactNested := make([]*clientConfig, 0, 1)
 	activeHasExact := false
+
 	for _, config := range matches {
 		hasExact := containsString(config.contexts[canonical], requested)
 		if config == active {
@@ -362,6 +468,7 @@ func preferredContextConfig(matches []*clientConfig, active *clientConfig, canon
 			exactNested = append(exactNested, config)
 		}
 	}
+
 	if requested != canonical && active.kind == kubernetesConfig {
 		switch len(exactNested) {
 		case 1:
@@ -375,6 +482,7 @@ func preferredContextConfig(matches []*clientConfig, active *clientConfig, canon
 			return nil, ambiguousContextError(requested, exactNested)
 		}
 	}
+
 	switch len(nested) {
 	case 0:
 		return active, nil
@@ -394,6 +502,255 @@ func ambiguousContextError(name string, configs []*clientConfig) error {
 	return fmt.Errorf("context %q is defined in multiple config files: %s", name, strings.Join(paths, ", "))
 }
 
+func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
+	kubeConfigs, err := findConfigs(filepath.Join(home, ".kube"), kubernetesConfig)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	talosConfigs, err := findConfigs(filepath.Join(home, ".talos"), talosConfig)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return kubeConfigs, talosConfigs, nil
+}
+
+func findConfigs(root string, kind configKind) ([]*clientConfig, error) {
+	info, err := os.Stat(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return []*clientConfig{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("stat %s: %w", root, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", root)
+	}
+
+	scanRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", root, err)
+	}
+
+	configs := make([]*clientConfig, 0, 1)
+	seen := make(map[string]struct{})
+	err = filepath.WalkDir(scanRoot, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			if kind == kubernetesConfig {
+				relative, err := filepath.Rel(scanRoot, path)
+				if err != nil {
+					return err
+				}
+				if relative == "cache" || relative == "http-cache" {
+					return fs.SkipDir
+				}
+			}
+			return nil
+		}
+
+		fileInfo, err := os.Stat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !fileInfo.Mode().IsRegular() {
+			return nil
+		}
+
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return err
+		}
+		if _, duplicate := seen[resolved]; duplicate {
+			return nil
+		}
+
+		relative, err := filepath.Rel(scanRoot, path)
+		if err != nil {
+			return err
+		}
+		logicalPath := filepath.Join(root, relative)
+		config, recognized, err := loadConfig(logicalPath, kind, likelyConfigFile(logicalPath))
+		if err != nil {
+			return err
+		}
+		if recognized {
+			seen[resolved] = struct{}{}
+			configs = append(configs, config)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("scan %s: %w", root, err)
+	}
+
+	return configs, nil
+}
+
+func likelyConfigFile(path string) bool {
+	switch strings.ToLower(filepath.Base(path)) {
+	case "config", "kubeconfig", "talosconfig":
+		return true
+	default:
+		return false
+	}
+}
+
+func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool, error) {
+	config := &clientConfig{
+		path:     path,
+		kind:     kind,
+		exists:   true,
+		contexts: make(map[string][]string),
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	}
+
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, false, fmt.Errorf("stat %s: %w", path, err)
+	}
+	config.mode = info.Mode()
+	if len(bytes.TrimSpace(data)) == 0 {
+		return config, strict, nil
+	}
+
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	if err := decoder.Decode(&config.root); err != nil {
+		if strict {
+			return nil, false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return nil, false, nil
+	}
+
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if strict {
+			if err != nil {
+				return nil, false, fmt.Errorf("parse %s: %w", path, err)
+			}
+			return nil, false, fmt.Errorf("parse %s: multiple YAML documents are not supported", path)
+		}
+		return nil, false, nil
+	}
+
+	mapping, err := rootMapping(&config.root)
+	if err != nil {
+		if strict {
+			return nil, false, fmt.Errorf("parse %s: %w", path, err)
+		}
+		return nil, false, nil
+	}
+
+	contextsNode := mappingValue(mapping, "contexts")
+	if contextsNode == nil {
+		return config, strict || looksLikeClientConfig(mapping, kind), nil
+	}
+	if isNull(contextsNode) {
+		return config, true, nil
+	}
+
+	node := dereference(contextsNode)
+	expectedKind := kind == kubernetesConfig && node.Kind == yaml.SequenceNode ||
+		kind == talosConfig && node.Kind == yaml.MappingNode
+	if !expectedKind && !strict && !looksLikeClientConfig(mapping, kind) {
+		return nil, false, nil
+	}
+
+	switch kind {
+	case kubernetesConfig:
+		err = loadKubernetesContexts(config.contexts, contextsNode)
+	case talosConfig:
+		err = loadTalosContexts(config.contexts, contextsNode)
+	default:
+		err = errors.New("unknown config kind")
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("parse %s: %w", path, err)
+	}
+
+	return config, true, nil
+}
+
+func looksLikeClientConfig(mapping *yaml.Node, kind configKind) bool {
+	if kind == talosConfig {
+		return mappingValue(mapping, "context") != nil
+	}
+
+	kindNode := dereference(mappingValue(mapping, "kind"))
+	return kindNode != nil && kindNode.Kind == yaml.ScalarNode && kindNode.Value == "Config"
+}
+
+func loadKubernetesContexts(contexts map[string][]string, node *yaml.Node) error {
+	node = dereference(node)
+	if node.Kind != yaml.SequenceNode {
+		return errors.New("contexts must be a sequence")
+	}
+
+	for _, item := range node.Content {
+		item = dereference(item)
+		if item.Kind != yaml.MappingNode {
+			return errors.New("each Kubernetes context must be a mapping")
+		}
+
+		nameNode := dereference(mappingValue(item, "name"))
+		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
+			return errors.New("each Kubernetes context must have a non-empty name")
+		}
+		if err := addContext(contexts, clusterName(nameNode.Value), nameNode.Value); err != nil {
+			return fmt.Errorf("duplicate Kubernetes context %q", nameNode.Value)
+		}
+	}
+
+	return nil
+}
+
+func loadTalosContexts(contexts map[string][]string, node *yaml.Node) error {
+	node = dereference(node)
+	if node.Kind != yaml.MappingNode {
+		return errors.New("contexts must be a mapping")
+	}
+
+	for index := 0; index < len(node.Content); index += 2 {
+		nameNode := dereference(node.Content[index])
+		if nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
+			return errors.New("each Talos context must have a non-empty name")
+		}
+		if err := addContext(contexts, nameNode.Value, nameNode.Value); err != nil {
+			return fmt.Errorf("duplicate Talos context %q", nameNode.Value)
+		}
+	}
+
+	return nil
+}
+
+func clusterName(name string) string {
+	separator := strings.LastIndexByte(name, '@')
+	if separator >= 0 && separator+1 < len(name) {
+		return name[separator+1:]
+	}
+	return name
+}
+
+func addContext(contexts map[string][]string, canonical, actual string) error {
+	for _, existing := range contexts[canonical] {
+		if existing == actual {
+			return errors.New("duplicate context")
+		}
+	}
+	contexts[canonical] = append(contexts[canonical], actual)
+	return nil
+}
+
 func (config *clientConfig) contextName(canonical, requested string) string {
 	candidates := config.contexts[canonical]
 	for _, candidate := range candidates {
@@ -401,17 +758,19 @@ func (config *clientConfig) contextName(canonical, requested string) string {
 			return candidate
 		}
 	}
+
 	mapping, err := rootMapping(&config.root)
 	if err == nil {
-		current := dereference(mappingValue(mapping, config.currentKey()))
-		if current != nil && current.Kind == yaml.ScalarNode {
+		currentNode := dereference(mappingValue(mapping, config.currentKey()))
+		if currentNode != nil && currentNode.Kind == yaml.ScalarNode {
 			for _, candidate := range candidates {
-				if candidate == current.Value {
+				if candidate == currentNode.Value {
 					return candidate
 				}
 			}
 		}
 	}
+
 	for _, candidate := range candidates {
 		if candidate == canonical {
 			return candidate
@@ -428,6 +787,7 @@ func (config *clientConfig) importContext(source *clientConfig, canonical, reque
 	if config.kind != source.kind {
 		return "", errors.New("cannot import a context from another config kind")
 	}
+
 	var changed bool
 	var err error
 	switch config.kind {
@@ -441,6 +801,7 @@ func (config *clientConfig) importContext(source *clientConfig, canonical, reque
 	if err != nil {
 		return "", err
 	}
+
 	if !containsString(config.contexts[canonical], actual) {
 		config.contexts[canonical] = append(config.contexts[canonical], actual)
 	}
@@ -457,6 +818,7 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 	if err != nil {
 		return false, err
 	}
+
 	sourceContext, err := namedSequenceItem(source, "contexts", name)
 	if err != nil {
 		return false, err
@@ -485,6 +847,7 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 		if referenceNode == nil || referenceNode.Kind != yaml.ScalarNode || referenceNode.Value == "" {
 			continue
 		}
+
 		originalName := referenceNode.Value
 		definition, err := namedSequenceItem(source, reference.collection, originalName)
 		if err != nil {
@@ -493,11 +856,13 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 		if definition == nil {
 			return false, fmt.Errorf("Kubernetes context %q references missing %s entry %q", name, reference.collection, originalName)
 		}
+
 		definition, err = materializeYAMLNode(definition)
 		if err != nil {
 			return false, fmt.Errorf("materialize Kubernetes %s entry %q: %w", reference.collection, originalName, err)
 		}
 		rebaseKubernetesPaths(definition, reference.collection, sourceConfig.path)
+
 		importedName, imported, err := importKubernetesDependency(destination, reference.collection, originalName, name, definition)
 		if err != nil {
 			return false, err
@@ -507,6 +872,7 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 		}
 		changed = imported || changed
 	}
+
 	contextChanged, err := upsertNamedSequenceItem(destination, "contexts", name, contextNode)
 	if err != nil {
 		return false, err
@@ -526,17 +892,20 @@ func importKubernetesDependency(destination *yaml.Node, collection, name, contex
 	if yamlNodesEqual(existing, definition) {
 		return name, false, nil
 	}
+
 	base := name + "@" + clusterName(contextName)
 	for suffix := 1; ; suffix++ {
 		candidate := base
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
+
 		renamed, err := materializeYAMLNode(definition)
 		if err != nil {
 			return "", false, err
 		}
 		setMappingString(renamed, "name", candidate)
+
 		existingCandidate, err := namedSequenceItem(destination, collection, candidate)
 		if err != nil {
 			return "", false, err
@@ -558,6 +927,7 @@ func rebaseKubernetesPaths(definition *yaml.Node, collection, sourcePath string)
 		bodyKey = "user"
 		pathKeys = []string{"client-certificate", "client-key", "tokenFile"}
 	}
+
 	body := dereference(mappingValue(definition, bodyKey))
 	if body == nil || body.Kind != yaml.MappingNode {
 		return
@@ -569,6 +939,165 @@ func rebaseKubernetesPaths(definition *yaml.Node, collection, sourcePath string)
 		}
 		setMappingString(body, key, filepath.Clean(filepath.Join(filepath.Dir(sourcePath), value.Value)))
 	}
+}
+
+func importTalosContext(destinationConfig, sourceConfig *clientConfig, name string) (bool, error) {
+	destination, err := rootMapping(&destinationConfig.root)
+	if err != nil {
+		return false, err
+	}
+	source, err := rootMapping(&sourceConfig.root)
+	if err != nil {
+		return false, err
+	}
+
+	sourceContexts, err := mappingCollection(source, "contexts", false)
+	if err != nil {
+		return false, err
+	}
+	if sourceContexts == nil {
+		return false, fmt.Errorf("Talos context %q has no definition", name)
+	}
+
+	keyNode, valueNode := mappingEntry(sourceContexts, name)
+	if valueNode == nil {
+		return false, fmt.Errorf("Talos context %q has no definition", name)
+	}
+	keyNode, err = materializeYAMLNode(keyNode)
+	if err != nil {
+		return false, err
+	}
+	valueNode, err = materializeYAMLNode(valueNode)
+	if err != nil {
+		return false, err
+	}
+
+	destinationContexts, err := mappingCollection(destination, "contexts", true)
+	if err != nil {
+		return false, err
+	}
+	return upsertMappingEntry(destinationContexts, keyNode, valueNode), nil
+}
+
+func namedSequenceItem(mapping *yaml.Node, collection, name string) (*yaml.Node, error) {
+	sequence, err := sequenceCollection(mapping, collection, false)
+	if err != nil || sequence == nil {
+		return nil, err
+	}
+
+	for _, item := range sequence.Content {
+		item = dereference(item)
+		if item == nil || item.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s entries must be mappings", collection)
+		}
+		nameNode := dereference(mappingValue(item, "name"))
+		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
+			return item, nil
+		}
+	}
+	return nil, nil
+}
+
+func upsertNamedSequenceItem(mapping *yaml.Node, collection, name string, source *yaml.Node) (bool, error) {
+	sequence, err := sequenceCollection(mapping, collection, true)
+	if err != nil {
+		return false, err
+	}
+
+	for index, item := range sequence.Content {
+		item = dereference(item)
+		if item == nil || item.Kind != yaml.MappingNode {
+			return false, fmt.Errorf("%s entries must be mappings", collection)
+		}
+		nameNode := dereference(mappingValue(item, "name"))
+		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
+			if yamlNodesEqual(item, source) {
+				return false, nil
+			}
+			sequence.Content[index] = source
+			return true, nil
+		}
+	}
+
+	sequence.Content = append(sequence.Content, source)
+	return true, nil
+}
+
+func sequenceCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node, error) {
+	index := mappingValueIndex(mapping, key)
+	if index < 0 {
+		if !create {
+			return nil, nil
+		}
+		node := sequenceNode()
+		mapping.Content = append(mapping.Content, stringNode(key), node)
+		return node, nil
+	}
+
+	raw := mapping.Content[index+1]
+	if isNull(raw) && create {
+		node := sequenceNode()
+		mapping.Content[index+1] = node
+		return node, nil
+	}
+
+	node := dereference(raw)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil, fmt.Errorf("%s must be a sequence", key)
+	}
+	return node, nil
+}
+
+func mappingCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node, error) {
+	index := mappingValueIndex(mapping, key)
+	if index < 0 {
+		if !create {
+			return nil, nil
+		}
+		node := mappingNode()
+		mapping.Content = append(mapping.Content, stringNode(key), node)
+		return node, nil
+	}
+
+	raw := mapping.Content[index+1]
+	if isNull(raw) && create {
+		node := mappingNode()
+		mapping.Content[index+1] = node
+		return node, nil
+	}
+
+	node := dereference(raw)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping", key)
+	}
+	return node, nil
+}
+
+func mappingEntry(mapping *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		keyNode := dereference(mapping.Content[index])
+		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
+			return mapping.Content[index], mapping.Content[index+1]
+		}
+	}
+	return nil, nil
+}
+
+func upsertMappingEntry(mapping, keyNode, valueNode *yaml.Node) bool {
+	key := dereference(keyNode)
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		existingKey := dereference(mapping.Content[index])
+		if existingKey != nil && existingKey.Kind == yaml.ScalarNode && existingKey.Value == key.Value {
+			if yamlNodesEqual(existingKey, keyNode) && yamlNodesEqual(mapping.Content[index+1], valueNode) {
+				return false
+			}
+			mapping.Content[index] = keyNode
+			mapping.Content[index+1] = valueNode
+			return true
+		}
+	}
+	mapping.Content = append(mapping.Content, keyNode, valueNode)
+	return true
 }
 
 func materializeYAMLNode(node *yaml.Node) (*yaml.Node, error) {
@@ -613,6 +1142,7 @@ func expandYAMLMerge(mapping *yaml.Node) error {
 	content := make([]*yaml.Node, 0, len(mapping.Content))
 	merged := make([]*yaml.Node, 0, 1)
 	keys := make(map[string]struct{})
+
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		key := dereference(mapping.Content[index])
 		if key != nil && key.Kind == yaml.ScalarNode && (key.Tag == "!!merge" || key.Value == "<<") {
@@ -635,11 +1165,13 @@ func expandYAMLMerge(mapping *yaml.Node) error {
 			}
 			continue
 		}
+
 		content = append(content, mapping.Content[index], mapping.Content[index+1])
 		if key != nil && key.Kind == yaml.ScalarNode {
 			keys[key.Value] = struct{}{}
 		}
 	}
+
 	for _, source := range merged {
 		for index := 0; index+1 < len(source.Content); index += 2 {
 			key := dereference(source.Content[index])
@@ -653,6 +1185,7 @@ func expandYAMLMerge(mapping *yaml.Node) error {
 			content = append(content, source.Content[index], source.Content[index+1])
 		}
 	}
+
 	mapping.Content = content
 	return nil
 }
@@ -669,222 +1202,6 @@ func yamlNodesEqual(first, second *yaml.Node) bool {
 	return reflect.DeepEqual(firstValue, secondValue)
 }
 
-func namedSequenceItem(mapping *yaml.Node, collection, name string) (*yaml.Node, error) {
-	sequence, err := sequenceCollection(mapping, collection, false)
-	if err != nil || sequence == nil {
-		return nil, err
-	}
-	for _, item := range sequence.Content {
-		item = dereference(item)
-		if item == nil || item.Kind != yaml.MappingNode {
-			return nil, fmt.Errorf("%s entries must be mappings", collection)
-		}
-		nameNode := dereference(mappingValue(item, "name"))
-		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
-			return item, nil
-		}
-	}
-	return nil, nil
-}
-
-func upsertNamedSequenceItem(mapping *yaml.Node, collection, name string, source *yaml.Node) (bool, error) {
-	sequence, err := sequenceCollection(mapping, collection, true)
-	if err != nil {
-		return false, err
-	}
-	for index, item := range sequence.Content {
-		item = dereference(item)
-		if item == nil || item.Kind != yaml.MappingNode {
-			return false, fmt.Errorf("%s entries must be mappings", collection)
-		}
-		nameNode := dereference(mappingValue(item, "name"))
-		if nameNode != nil && nameNode.Kind == yaml.ScalarNode && nameNode.Value == name {
-			if yamlNodesEqual(item, source) {
-				return false, nil
-			}
-			sequence.Content[index] = source
-			return true, nil
-		}
-	}
-	sequence.Content = append(sequence.Content, source)
-	return true, nil
-}
-
-func sequenceCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node, error) {
-	index := mappingValueIndex(mapping, key)
-	if index < 0 {
-		if !create {
-			return nil, nil
-		}
-		node := sequenceNode()
-		mapping.Content = append(mapping.Content, stringNode(key), node)
-		return node, nil
-	}
-	raw := mapping.Content[index+1]
-	if isNull(raw) && create {
-		node := sequenceNode()
-		mapping.Content[index+1] = node
-		return node, nil
-	}
-	node := dereference(raw)
-	if node == nil || node.Kind != yaml.SequenceNode {
-		return nil, fmt.Errorf("%s must be a sequence", key)
-	}
-	return node, nil
-}
-
-func importTalosContext(destinationConfig, sourceConfig *clientConfig, name string) (bool, error) {
-	destination, err := rootMapping(&destinationConfig.root)
-	if err != nil {
-		return false, err
-	}
-	source, err := rootMapping(&sourceConfig.root)
-	if err != nil {
-		return false, err
-	}
-	sourceContexts, err := mappingCollection(source, "contexts", false)
-	if err != nil {
-		return false, err
-	}
-	if sourceContexts == nil {
-		return false, fmt.Errorf("Talos context %q has no definition", name)
-	}
-	keyNode, valueNode := mappingEntry(sourceContexts, name)
-	if valueNode == nil {
-		return false, fmt.Errorf("Talos context %q has no definition", name)
-	}
-	keyNode, err = materializeYAMLNode(keyNode)
-	if err != nil {
-		return false, err
-	}
-	valueNode, err = materializeYAMLNode(valueNode)
-	if err != nil {
-		return false, err
-	}
-	destinationContexts, err := mappingCollection(destination, "contexts", true)
-	if err != nil {
-		return false, err
-	}
-	return upsertMappingEntry(destinationContexts, keyNode, valueNode), nil
-}
-
-func mappingCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node, error) {
-	index := mappingValueIndex(mapping, key)
-	if index < 0 {
-		if !create {
-			return nil, nil
-		}
-		node := mappingNode()
-		mapping.Content = append(mapping.Content, stringNode(key), node)
-		return node, nil
-	}
-	raw := mapping.Content[index+1]
-	if isNull(raw) && create {
-		node := mappingNode()
-		mapping.Content[index+1] = node
-		return node, nil
-	}
-	node := dereference(raw)
-	if node == nil || node.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping", key)
-	}
-	return node, nil
-}
-
-func mappingEntry(mapping *yaml.Node, key string) (*yaml.Node, *yaml.Node) {
-	for index := 0; index+1 < len(mapping.Content); index += 2 {
-		keyNode := dereference(mapping.Content[index])
-		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
-			return mapping.Content[index], mapping.Content[index+1]
-		}
-	}
-	return nil, nil
-}
-
-func upsertMappingEntry(mapping, keyNode, valueNode *yaml.Node) bool {
-	key := dereference(keyNode)
-	for index := 0; index+1 < len(mapping.Content); index += 2 {
-		existingKey := dereference(mapping.Content[index])
-		if existingKey != nil && existingKey.Kind == yaml.ScalarNode && existingKey.Value == key.Value {
-			if yamlNodesEqual(existingKey, keyNode) && yamlNodesEqual(mapping.Content[index+1], valueNode) {
-				return false
-			}
-			mapping.Content[index] = keyNode
-			mapping.Content[index+1] = valueNode
-			return true
-		}
-	}
-	mapping.Content = append(mapping.Content, keyNode, valueNode)
-	return true
-}
-
-func containsString(values []string, target string) bool {
-	for _, value := range values {
-		if value == target {
-			return true
-		}
-	}
-	return false
-}
-
-func (config *clientConfig) setCurrent(name string) error {
-	if !config.exists {
-		return nil
-	}
-	mapping, err := rootMapping(&config.root)
-	if err != nil {
-		return err
-	}
-	config.dirty = setMappingString(mapping, config.currentKey(), name) || config.dirty
-	return nil
-}
-
-func (config *clientConfig) unsetCurrent() error {
-	if !config.exists || len(config.root.Content) == 0 {
-		return nil
-	}
-	mapping, err := rootMapping(&config.root)
-	if err != nil {
-		return err
-	}
-	config.dirty = removeMappingValue(mapping, config.currentKey()) || config.dirty
-	return nil
-}
-
-func (config *clientConfig) currentKey() string {
-	if config.kind == kubernetesConfig {
-		return "current-context"
-	}
-	return "context"
-}
-
-func setMappingString(mapping *yaml.Node, key, value string) bool {
-	for index := 0; index+1 < len(mapping.Content); index += 2 {
-		keyNode := dereference(mapping.Content[index])
-		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
-			valueNode := dereference(mapping.Content[index+1])
-			if valueNode != nil && valueNode.Kind == yaml.ScalarNode && valueNode.Tag == "!!str" && valueNode.Value == value {
-				return false
-			}
-			mapping.Content[index+1] = stringNode(value)
-			return true
-		}
-	}
-	mapping.Content = append(mapping.Content, stringNode(key), stringNode(value))
-	return true
-}
-
-func removeMappingValue(mapping *yaml.Node, key string) bool {
-	for index := 0; index+1 < len(mapping.Content); index += 2 {
-		keyNode := dereference(mapping.Content[index])
-		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
-			mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
-			return true
-		}
-	}
-	return false
-}
-
 func stringNode(value string) *yaml.Node {
 	return &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: value}
 }
@@ -897,247 +1214,63 @@ func mappingNode() *yaml.Node {
 	return &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 }
 
-func newClientConfigRoot(kind configKind) yaml.Node {
-	mapping := mappingNode()
-	root := yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{mapping}}
-	if kind == kubernetesConfig {
-		mapping.Content = append(mapping.Content,
-			stringNode("apiVersion"), stringNode("v1"),
-			stringNode("kind"), stringNode("Config"),
-			stringNode("clusters"), sequenceNode(),
-			stringNode("users"), sequenceNode(),
-			stringNode("contexts"), sequenceNode(),
-		)
-	} else {
-		mapping.Content = append(mapping.Content, stringNode("contexts"), mappingNode())
+func containsString(values []string, target string) bool {
+	for _, value := range values {
+		if value == target {
+			return true
+		}
 	}
-	return root
+	return false
 }
 
-func loadConfigs(home string) ([]*clientConfig, []*clientConfig, error) {
-	kube, err := findConfigs(filepath.Join(home, ".kube"), kubernetesConfig)
-	if err != nil {
-		return nil, nil, err
-	}
-	talos, err := findConfigs(filepath.Join(home, ".talos"), talosConfig)
-	if err != nil {
-		return nil, nil, err
-	}
-	return kube, talos, nil
-}
-
-func findConfigs(root string, kind configKind) ([]*clientConfig, error) {
-	info, err := os.Stat(root)
-	if errors.Is(err, os.ErrNotExist) {
-		return []*clientConfig{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("stat %s: %w", root, err)
-	}
-	if !info.IsDir() {
-		return nil, fmt.Errorf("%s is not a directory", root)
-	}
-
-	scanRoot, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", root, err)
-	}
-	configs := make([]*clientConfig, 0, 1)
-	seen := make(map[string]struct{})
-	err = filepath.WalkDir(scanRoot, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if entry.IsDir() {
-			if kind == kubernetesConfig {
-				relative, err := filepath.Rel(scanRoot, path)
-				if err != nil {
-					return err
-				}
-				if relative == "cache" || relative == "http-cache" {
-					return fs.SkipDir
-				}
-			}
-			return nil
-		}
-		fileInfo, err := os.Stat(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !fileInfo.Mode().IsRegular() {
-			return nil
-		}
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return err
-		}
-		if _, duplicate := seen[resolved]; duplicate {
-			return nil
-		}
-		relative, err := filepath.Rel(scanRoot, path)
-		if err != nil {
-			return err
-		}
-		logicalPath := filepath.Join(root, relative)
-		config, recognized, err := loadConfig(logicalPath, kind, likelyConfigFile(logicalPath))
-		if err != nil {
-			return err
-		}
-		if recognized {
-			seen[resolved] = struct{}{}
-			configs = append(configs, config)
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, fmt.Errorf("scan %s: %w", root, err)
-	}
-	return configs, nil
-}
-
-func loadConfig(path string, kind configKind, strict bool) (*clientConfig, bool, error) {
-	config := &clientConfig{
-		path:     path,
-		kind:     kind,
-		exists:   true,
-		contexts: make(map[string][]string),
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, false, err
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, false, err
-	}
-	config.mode = info.Mode()
-	if len(bytes.TrimSpace(data)) == 0 {
-		return config, strict, nil
-	}
-
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	if err := decoder.Decode(&config.root); err != nil {
-		if strict {
-			return nil, false, fmt.Errorf("parse %s: %w", path, err)
-		}
-		return nil, false, nil
-	}
-	var extra yaml.Node
-	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		if strict {
-			if err != nil {
-				return nil, false, fmt.Errorf("parse %s: %w", path, err)
-			}
-			return nil, false, fmt.Errorf("parse %s: multiple YAML documents are not supported", path)
-		}
-		return nil, false, nil
+func (config *clientConfig) setCurrent(name string) {
+	if !config.exists {
+		return
 	}
 
 	mapping, err := rootMapping(&config.root)
 	if err != nil {
-		if strict {
-			return nil, false, fmt.Errorf("parse %s: %w", path, err)
-		}
-		return nil, false, nil
+		return
 	}
-	contexts := mappingValue(mapping, "contexts")
-	if contexts == nil {
-		return config, strict || looksLikeClientConfig(mapping, kind), nil
+	config.dirty = setMappingString(mapping, config.currentKey(), name) || config.dirty
+}
+
+func (config *clientConfig) unsetCurrent() {
+	if !config.exists || len(config.root.Content) == 0 {
+		return
 	}
-	if isNull(contexts) {
-		return config, true, nil
-	}
-	switch kind {
-	case kubernetesConfig:
-		err = loadKubernetesContexts(config.contexts, contexts)
-	case talosConfig:
-		err = loadTalosContexts(config.contexts, contexts)
-	default:
-		err = errors.New("unknown config kind")
-	}
+
+	mapping, err := rootMapping(&config.root)
 	if err != nil {
-		if strict || looksLikeClientConfig(mapping, kind) {
-			return nil, false, fmt.Errorf("parse %s: %w", path, err)
-		}
-		return nil, false, nil
+		return
 	}
-	return config, true, nil
+	config.dirty = removeMappingValue(mapping, config.currentKey()) || config.dirty
 }
 
-func likelyConfigFile(path string) bool {
-	switch strings.ToLower(filepath.Base(path)) {
-	case "config", "kubeconfig", "talosconfig":
-		return true
-	default:
-		return false
+func (config *clientConfig) currentKey() string {
+	if config.kind == kubernetesConfig {
+		return "current-context"
 	}
+	return "context"
 }
 
-func looksLikeClientConfig(mapping *yaml.Node, kind configKind) bool {
-	if kind == talosConfig {
-		return mappingValue(mapping, "context") != nil
+func (config *clientConfig) encode() ([]byte, error) {
+	var buffer bytes.Buffer
+	encoder := yaml.NewEncoder(&buffer)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(&config.root); err != nil {
+		return nil, fmt.Errorf("encode %s: %w", config.path, err)
 	}
-	kindNode := dereference(mappingValue(mapping, "kind"))
-	return kindNode != nil && kindNode.Kind == yaml.ScalarNode && kindNode.Value == "Config"
-}
+	if err := encoder.Close(); err != nil {
+		return nil, fmt.Errorf("encode %s: %w", config.path, err)
+	}
 
-func loadKubernetesContexts(contexts map[string][]string, node *yaml.Node) error {
-	node = dereference(node)
-	if node == nil || node.Kind != yaml.SequenceNode {
-		return errors.New("contexts must be a sequence")
+	data := buffer.Bytes()
+	var validated yaml.Node
+	if err := yaml.Unmarshal(data, &validated); err != nil {
+		return nil, fmt.Errorf("validate encoded %s: %w", config.path, err)
 	}
-	for _, item := range node.Content {
-		item = dereference(item)
-		if item == nil || item.Kind != yaml.MappingNode {
-			return errors.New("each Kubernetes context must be a mapping")
-		}
-		nameNode := dereference(mappingValue(item, "name"))
-		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
-			return errors.New("each Kubernetes context must have a non-empty name")
-		}
-		if err := addContext(contexts, clusterName(nameNode.Value), nameNode.Value); err != nil {
-			return fmt.Errorf("duplicate Kubernetes context %q", nameNode.Value)
-		}
-	}
-	return nil
-}
-
-func loadTalosContexts(contexts map[string][]string, node *yaml.Node) error {
-	node = dereference(node)
-	if node == nil || node.Kind != yaml.MappingNode {
-		return errors.New("contexts must be a mapping")
-	}
-	for index := 0; index+1 < len(node.Content); index += 2 {
-		nameNode := dereference(node.Content[index])
-		if nameNode == nil || nameNode.Kind != yaml.ScalarNode || nameNode.Value == "" {
-			return errors.New("each Talos context must have a non-empty name")
-		}
-		if err := addContext(contexts, nameNode.Value, nameNode.Value); err != nil {
-			return fmt.Errorf("duplicate Talos context %q", nameNode.Value)
-		}
-	}
-	return nil
-}
-
-func clusterName(name string) string {
-	separator := strings.LastIndexByte(name, '@')
-	if separator >= 0 && separator+1 < len(name) {
-		return name[separator+1:]
-	}
-	return name
-}
-
-func addContext(contexts map[string][]string, canonical, actual string) error {
-	for _, existing := range contexts[canonical] {
-		if existing == actual {
-			return errors.New("duplicate context")
-		}
-	}
-	contexts[canonical] = append(contexts[canonical], actual)
-	return nil
+	return data, nil
 }
 
 func rootMapping(root *yaml.Node) (*yaml.Node, error) {
@@ -1170,6 +1303,7 @@ func mappingValueIndex(mapping *yaml.Node, key string) int {
 	if mapping == nil || mapping.Kind != yaml.MappingNode {
 		return -1
 	}
+
 	for index := 0; index+1 < len(mapping.Content); index += 2 {
 		keyNode := dereference(mapping.Content[index])
 		if keyNode != nil && keyNode.Kind == yaml.ScalarNode && keyNode.Value == key {
@@ -1177,6 +1311,30 @@ func mappingValueIndex(mapping *yaml.Node, key string) int {
 		}
 	}
 	return -1
+}
+
+func setMappingString(mapping *yaml.Node, key, value string) bool {
+	index := mappingValueIndex(mapping, key)
+	if index >= 0 {
+		valueNode := dereference(mapping.Content[index+1])
+		if valueNode != nil && valueNode.Kind == yaml.ScalarNode && valueNode.Tag == "!!str" && valueNode.Value == value {
+			return false
+		}
+		mapping.Content[index+1] = stringNode(value)
+		return true
+	}
+
+	mapping.Content = append(mapping.Content, stringNode(key), stringNode(value))
+	return true
+}
+
+func removeMappingValue(mapping *yaml.Node, key string) bool {
+	index := mappingValueIndex(mapping, key)
+	if index < 0 {
+		return false
+	}
+	mapping.Content = append(mapping.Content[:index], mapping.Content[index+2:]...)
+	return true
 }
 
 func dereference(node *yaml.Node) *yaml.Node {
@@ -1194,44 +1352,4 @@ func dereference(node *yaml.Node) *yaml.Node {
 func isNull(node *yaml.Node) bool {
 	node = dereference(node)
 	return node != nil && node.Kind == yaml.ScalarNode && node.Tag == "!!null"
-}
-
-func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
-	target, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, os.ErrNotExist) {
-		target = path
-	} else if err != nil {
-		return err
-	}
-	temporary, err := os.CreateTemp(filepath.Dir(target), "."+filepath.Base(target)+".tmp-")
-	if err != nil {
-		return err
-	}
-	temporaryName := temporary.Name()
-	removeTemporary := true
-	defer func() {
-		if removeTemporary {
-			_ = os.Remove(temporaryName)
-		}
-	}()
-	if _, err := temporary.Write(data); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Chmod(mode.Perm()); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Sync(); err != nil {
-		_ = temporary.Close()
-		return err
-	}
-	if err := temporary.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(temporaryName, target); err != nil {
-		return err
-	}
-	removeTemporary = false
-	return nil
 }
