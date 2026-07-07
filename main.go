@@ -417,7 +417,10 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 	if sourceContext == nil {
 		return false, fmt.Errorf("Kubernetes context %q has no definition", name)
 	}
-	contextNode := cloneYAMLTree(sourceContext)
+	contextNode, err := materializeYAMLNode(sourceContext)
+	if err != nil {
+		return false, fmt.Errorf("materialize Kubernetes context %q: %w", name, err)
+	}
 	contextMapping := dereference(mappingValue(contextNode, "context"))
 	if contextMapping == nil || contextMapping.Kind != yaml.MappingNode {
 		return false, fmt.Errorf("Kubernetes context %q has no context mapping", name)
@@ -443,7 +446,10 @@ func importKubernetesContext(destinationConfig, sourceConfig *clientConfig, name
 		if definition == nil {
 			continue
 		}
-		definition = cloneYAMLTree(definition)
+		definition, err = materializeYAMLNode(definition)
+		if err != nil {
+			return false, fmt.Errorf("materialize Kubernetes %s entry %q: %w", reference.collection, originalName, err)
+		}
 		rebaseKubernetesPaths(definition, reference.collection, sourceConfig.path)
 		importedName, imported, err := importKubernetesDependency(destination, reference.collection, originalName, name, definition)
 		if err != nil {
@@ -479,7 +485,10 @@ func importKubernetesDependency(destination *yaml.Node, collection, name, contex
 		if suffix > 1 {
 			candidate = fmt.Sprintf("%s-%d", base, suffix)
 		}
-		renamed := cloneYAMLTree(definition)
+		renamed, err := materializeYAMLNode(definition)
+		if err != nil {
+			return "", false, err
+		}
 		setMappingString(renamed, "name", candidate)
 		existingCandidate, err := namedSequenceItem(destination, collection, candidate)
 		if err != nil {
@@ -515,16 +524,90 @@ func rebaseKubernetesPaths(definition *yaml.Node, collection, sourcePath string)
 	}
 }
 
-func cloneYAMLTree(node *yaml.Node) *yaml.Node {
+func materializeYAMLNode(node *yaml.Node) (*yaml.Node, error) {
+	return materializeYAMLNodeGraph(node, make(map[*yaml.Node]bool))
+}
+
+func materializeYAMLNodeGraph(node *yaml.Node, visiting map[*yaml.Node]bool) (*yaml.Node, error) {
+	original := node
+	node = dereference(node)
 	if node == nil {
-		return nil
+		if original != nil {
+			return nil, errors.New("invalid or cyclic YAML alias")
+		}
+		return nil, nil
 	}
+	if visiting[node] {
+		return nil, errors.New("cyclic YAML aliases are not supported")
+	}
+	visiting[node] = true
+	defer delete(visiting, node)
+
 	clone := *node
+	clone.Anchor = ""
+	clone.Alias = nil
 	clone.Content = make([]*yaml.Node, len(node.Content))
 	for index, child := range node.Content {
-		clone.Content[index] = cloneYAMLTree(child)
+		materialized, err := materializeYAMLNodeGraph(child, visiting)
+		if err != nil {
+			return nil, err
+		}
+		clone.Content[index] = materialized
 	}
-	return &clone
+	if clone.Kind == yaml.MappingNode {
+		if err := expandYAMLMerge(&clone); err != nil {
+			return nil, err
+		}
+	}
+	return &clone, nil
+}
+
+func expandYAMLMerge(mapping *yaml.Node) error {
+	content := make([]*yaml.Node, 0, len(mapping.Content))
+	merged := make([]*yaml.Node, 0, 1)
+	keys := make(map[string]struct{})
+	for index := 0; index+1 < len(mapping.Content); index += 2 {
+		key := dereference(mapping.Content[index])
+		if key != nil && key.Kind == yaml.ScalarNode && (key.Tag == "!!merge" || key.Value == "<<") {
+			value := dereference(mapping.Content[index+1])
+			switch {
+			case value == nil:
+				return errors.New("YAML merge value is empty")
+			case value.Kind == yaml.MappingNode:
+				merged = append(merged, value)
+			case value.Kind == yaml.SequenceNode:
+				for _, item := range value.Content {
+					item = dereference(item)
+					if item == nil || item.Kind != yaml.MappingNode {
+						return errors.New("YAML merge sequence entries must be mappings")
+					}
+					merged = append(merged, item)
+				}
+			default:
+				return errors.New("YAML merge value must be a mapping or sequence")
+			}
+			continue
+		}
+		content = append(content, mapping.Content[index], mapping.Content[index+1])
+		if key != nil && key.Kind == yaml.ScalarNode {
+			keys[key.Value] = struct{}{}
+		}
+	}
+	for _, source := range merged {
+		for index := 0; index+1 < len(source.Content); index += 2 {
+			key := dereference(source.Content[index])
+			if key == nil || key.Kind != yaml.ScalarNode {
+				continue
+			}
+			if _, exists := keys[key.Value]; exists {
+				continue
+			}
+			keys[key.Value] = struct{}{}
+			content = append(content, source.Content[index], source.Content[index+1])
+		}
+	}
+	mapping.Content = content
+	return nil
 }
 
 func yamlNodesEqual(first, second *yaml.Node) bool {
@@ -590,7 +673,13 @@ func sequenceCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node
 		mapping.Content = append(mapping.Content, stringNode(key), node)
 		return node, nil
 	}
-	node := dereference(mapping.Content[index+1])
+	raw := mapping.Content[index+1]
+	if isNull(raw) && create {
+		node := sequenceNode()
+		mapping.Content[index+1] = node
+		return node, nil
+	}
+	node := dereference(raw)
 	if node == nil || node.Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("%s must be a sequence", key)
 	}
@@ -617,6 +706,14 @@ func importTalosContext(destinationConfig, sourceConfig *clientConfig, name stri
 	if valueNode == nil {
 		return false, fmt.Errorf("Talos context %q has no definition", name)
 	}
+	keyNode, err = materializeYAMLNode(keyNode)
+	if err != nil {
+		return false, err
+	}
+	valueNode, err = materializeYAMLNode(valueNode)
+	if err != nil {
+		return false, err
+	}
 	destinationContexts, err := mappingCollection(destination, "contexts", true)
 	if err != nil {
 		return false, err
@@ -634,7 +731,13 @@ func mappingCollection(mapping *yaml.Node, key string, create bool) (*yaml.Node,
 		mapping.Content = append(mapping.Content, stringNode(key), node)
 		return node, nil
 	}
-	node := dereference(mapping.Content[index+1])
+	raw := mapping.Content[index+1]
+	if isNull(raw) && create {
+		node := mappingNode()
+		mapping.Content[index+1] = node
+		return node, nil
+	}
+	node := dereference(raw)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", key)
 	}
@@ -1009,7 +1112,12 @@ func mappingValueIndex(mapping *yaml.Node, key string) int {
 }
 
 func dereference(node *yaml.Node) *yaml.Node {
+	seen := make(map[*yaml.Node]struct{})
 	for node != nil && node.Kind == yaml.AliasNode {
+		if _, exists := seen[node]; exists {
+			return nil
+		}
+		seen[node] = struct{}{}
 		node = node.Alias
 	}
 	return node
