@@ -289,7 +289,10 @@ func prepareContextSwitch(configs, matches []*clientConfig, path string, kind co
 	if err != nil {
 		return nil, err
 	}
-	source := preferredContextConfig(matches, active)
+	source, err := preferredContextConfig(matches, active, canonical, requested)
+	if err != nil {
+		return nil, err
+	}
 	actual, err := active.importContext(source, canonical, requested)
 	if err != nil {
 		return nil, err
@@ -344,13 +347,51 @@ func sameFile(first, second string) bool {
 	return firstErr == nil && secondErr == nil && os.SameFile(firstInfo, secondInfo)
 }
 
-func preferredContextConfig(matches []*clientConfig, active *clientConfig) *clientConfig {
+func preferredContextConfig(matches []*clientConfig, active *clientConfig, canonical, requested string) (*clientConfig, error) {
+	nested := make([]*clientConfig, 0, len(matches))
+	exactNested := make([]*clientConfig, 0, 1)
+	activeHasExact := false
 	for _, config := range matches {
-		if config != active {
-			return config
+		hasExact := containsString(config.contexts[canonical], requested)
+		if config == active {
+			activeHasExact = hasExact
+			continue
+		}
+		nested = append(nested, config)
+		if hasExact {
+			exactNested = append(exactNested, config)
 		}
 	}
-	return active
+	if requested != canonical && active.kind == kubernetesConfig {
+		switch len(exactNested) {
+		case 1:
+			return exactNested[0], nil
+		case 0:
+			if activeHasExact {
+				return active, nil
+			}
+			return nil, fmt.Errorf("qualified Kubernetes context %q not found", requested)
+		default:
+			return nil, ambiguousContextError(requested, exactNested)
+		}
+	}
+	switch len(nested) {
+	case 0:
+		return active, nil
+	case 1:
+		return nested[0], nil
+	default:
+		return nil, ambiguousContextError(canonical, nested)
+	}
+}
+
+func ambiguousContextError(name string, configs []*clientConfig) error {
+	paths := make([]string, 0, len(configs))
+	for _, config := range configs {
+		paths = append(paths, config.path)
+	}
+	sort.Strings(paths)
+	return fmt.Errorf("context %q is defined in multiple config files: %s", name, strings.Join(paths, ", "))
 }
 
 func (config *clientConfig) contextName(canonical, requested string) string {
