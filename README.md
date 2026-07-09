@@ -19,3 +19,27 @@ A minimal CLI that switches Kubernetes and Talos contexts together. It reads con
 - Updates configuration files atomically and preserves their permissions.
 
 Kubernetes cache directories `~/.kube/cache/` and `~/.kube/http-cache/` are skipped.
+
+## Installation
+
+Prebuilt archives are published on the [GitHub Releases](https://github.com/exdial/tkctx/releases) page for:
+
+- Linux (`amd64`, `arm64`);
+- macOS / Darwin (`amd64`, `arm64`);
+- Windows (`amd64`, `arm64`).
+
+Every release includes `checksums.txt` for artifact verification. Linux and macOS binaries are packaged as `.tar.gz`; Windows binaries are packaged as `.zip`.
+
+Go 1.26 or newer is required to install from source:
+
+```bash
+go install github.com/exdial/tkctx@latest
+```
+
+Or build the repository locally:
+
+```bash
+git clone https://github.com/exdial/tkctx.git
+cd tkctx
+go build -trimpath -o tkctx .
+```
