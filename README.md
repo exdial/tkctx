@@ -43,3 +43,41 @@ git clone https://github.com/exdial/tkctx.git
 cd tkctx
 go build -trimpath -o tkctx .
 ```
+
+## Usage
+
+List discovered contexts as YAML:
+
+```console
+$ tkctx
+contexts:
+  talos:
+    - home
+    - stable
+  kube:
+    - demo
+    - home
+    - stable
+```
+
+Switch a cluster:
+
+```console
+$ tkctx stable
+Switched to context "stable".
+```
+
+The switching rules are:
+
+- if the cluster exists in both platforms, both contexts are selected;
+- if it exists only in Kubernetes, Kubernetes is selected and the current Talos context is unset;
+- if it exists only in Talos, Talos is selected and the current Kubernetes context is unset.
+
+When a selected context is stored in a nested file, `tkctx` imports its definition into the default config that `kubectl` or `talosctl` actually reads. For Kubernetes it also imports the referenced cluster and user, rebases relative certificate/key paths, and renames conflicting dependencies instead of overwriting existing credentials. Source files in subdirectories are left unchanged; existing entries and permissions in the default configs are preserved.
+
+Both the canonical cluster name and a qualified Kubernetes context name can be used:
+
+```bash
+tkctx stable
+tkctx admin@stable
+```
