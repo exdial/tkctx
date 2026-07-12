@@ -81,3 +81,25 @@ Both the canonical cluster name and a qualified Kubernetes context name can be u
 tkctx stable
 tkctx admin@stable
 ```
+
+## Shell completion
+
+### Bash
+
+Load completion in the current shell:
+
+```bash
+source <(tkctx completion bash)
+```
+
+### Zsh
+
+Enable the Zsh completion system and load completion:
+
+```zsh
+autoload -Uz compinit
+compinit
+source <(tkctx completion zsh)
+```
+
+Completion candidates are discovered dynamically, so newly added clusters appear without regenerating the script.
