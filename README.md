@@ -103,3 +103,14 @@ source <(tkctx completion zsh)
 ```
 
 Completion candidates are discovered dynamically, so newly added clusters appear without regenerating the script.
+
+## Creating a release
+
+Push a semantic-version tag to start the release workflow:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow runs tests, cross-compiles all supported targets, generates checksums and publishes the archives to a GitHub Release.
