@@ -114,3 +114,38 @@ git push origin v0.1.0
 ```
 
 The workflow runs tests, cross-compiles all supported targets, generates checksums and publishes the archives to a GitHub Release.
+
+## Development
+
+The repository includes a pinned Go version in `mise.toml`:
+
+```bash
+mise install
+mise exec -- make check
+```
+
+The Makefile provides these development commands:
+
+| Command | Purpose |
+| --- | --- |
+| `make` or `make build` | Build `./tkctx` with release flags. |
+| `make install` | Install the CLI with `go install`. |
+| `make fmt` | Format all Go packages. |
+| `make fmt-check` | Verify that Go files are formatted. |
+| `make test` | Run race-enabled tests and write `coverage.out`. |
+| `make vet` | Run `go vet` on all packages. |
+| `make check` | Run formatting verification, vetting, and tests. |
+| `make snapshot` | Build snapshot release artifacts with GoReleaser. |
+| `make clean` | Remove `./tkctx`, `dist`, and `coverage.out`. |
+
+`GO`, `BINARY`, `GOFLAGS`, and `LDFLAGS` can be overridden, for example:
+
+```bash
+make GO=/path/to/go BINARY=tkctx-dev build
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
