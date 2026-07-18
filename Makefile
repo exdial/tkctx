@@ -3,7 +3,7 @@ BINARY ?= tkctx
 GOFLAGS ?=
 LDFLAGS ?= -s -w
 
-.PHONY: all build install fmt fmt-check test vet check
+.PHONY: all build install fmt fmt-check test vet check snapshot clean
 
 all: build
 
@@ -30,3 +30,10 @@ vet:
 	$(GO) vet $(GOFLAGS) ./...
 
 check: fmt-check vet test
+
+snapshot:
+	goreleaser release --snapshot --clean
+
+clean:
+	rm -f ./tkctx coverage.out
+	rm -rf dist
