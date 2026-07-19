@@ -1,0 +1,26 @@
+---
+version: 2
+project_name: tkctx
+
+before:
+  hooks:
+    - go mod download
+
+builds:
+  - id: tkctx
+    main: .
+    binary: tkctx
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    mod_timestamp: "{{ .CommitTimestamp }}"
