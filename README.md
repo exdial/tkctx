@@ -1,3 +1,7 @@
+<p align="center">
+  <img src=".github/images/tkctx-logo.png" alt="tkctx logo for switching Kubernetes and Talos contexts" width="520">
+</p>
+
 # tkctx
 
 [![CI](https://github.com/exdial/tkctx/actions/workflows/ci.yml/badge.svg)](https://github.com/exdial/tkctx/actions/workflows/ci.yml)
