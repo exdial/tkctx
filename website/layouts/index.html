@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="{{ .Site.Language.Locale }}">
+<head>
+  {{ partial "head.html" . }}
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div class="site-background" aria-hidden="true"></div>
+
+  <div class="site-shell">
+    <header class="hero" aria-labelledby="site-title">
+      <div class="hero-stack">
+        <div class="hero-copy">
+          <p class="hero-eyebrow">Talos + Kubernetes</p>
+          <h1 class="hero-logo" id="site-title">
+            <img src="{{ "images/tkctx-logo.png" | relURL }}" alt="tkctx" width="520" height="164" fetchpriority="high">
+          </h1>
+          <p class="hero-tagline">Two ecosystems. <span>One context.</span></p>
+          <p class="hero-description">
+            Switch Talos and Kubernetes contexts<span class="wide-break"><br></span>
+            with one command.
+          </p>
+        </div>
+
+        <nav class="hero-actions" aria-label="Primary actions">
+          <a class="hero-action hero-action-primary" href="#downloads" data-download-cta aria-label="Choose a tkctx download">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M12 3v12m0 0 5-5m-5 5-5-5M5 20h14"></path>
+            </svg>
+            <span>Download</span>
+          </a>
+          <a class="hero-action" href="https://github.com/exdial/tkctx">GitHub</a>
+        </nav>
+      </div>
+
+      <a class="scroll-cue" href="#command">
+        See one command
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="m6 9 6 6 6-6"></path>
+        </svg>
+      </a>
+    </header>
+
+    <main id="main-content" tabindex="-1">
+      <section class="section command-section" id="command" aria-labelledby="command-heading">
+        <header class="section-heading">
+          <p class="section-kicker">01 / The switch</p>
+          <h2 id="command-heading">One command replaces two workflows.</h2>
+          <p>Run <code>tkctx</code> to list every discovered context, then pass one shared name to switch Talos and Kubernetes together.</p>
+        </header>
+
+        <figure class="terminal">
+          <figcaption class="visually-hidden">Static tkctx context listing example</figcaption>
+          <div class="terminal-bar" aria-hidden="true">
+            <span class="terminal-dots"><i></i><i></i><i></i></span>
+            <span>tkctx — contexts</span>
+          </div>
+          <div class="terminal-body">
+            <pre><code><span class="terminal-prompt">$</span> tkctx
+<span class="terminal-output">contexts:
+  talos:
+    - alpha-cluster
+    - stable-cluster
+    - prod
+  kube:
+    - alpha-cluster
+    - stable-cluster
+    - prod
+    - orbstack</span></code></pre>
+          </div>
+        </figure>
+
+        <figure class="workflow">
+          <figcaption class="visually-hidden">Context switching before and after tkctx</figcaption>
+          <div class="workflow-side">
+            <p class="workflow-label">Before</p>
+            <code>talosctl config context stable</code>
+            <code>kubectl config use-context admin@stable</code>
+          </div>
+          <svg class="workflow-arrow" viewBox="0 0 48 24" aria-hidden="true" focusable="false">
+            <path d="M2 12h42m0 0-8-8m8 8-8 8"></path>
+          </svg>
+          <div class="workflow-side workflow-after">
+            <p class="workflow-label">After</p>
+            <code>tkctx stable</code>
+          </div>
+        </figure>
+
+        <section class="shell-completion" aria-labelledby="shell-completion-heading">
+          <div class="shell-completion-copy">
+            <h3 id="shell-completion-heading">Shell completion</h3>
+            <p>
+              Native tab completion for Bash and Zsh.<br>
+              Context names are completed directly from <code>tkctx</code>.
+            </p>
+          </div>
+          <div class="shell-completion-example">
+            <pre><code><span class="terminal-prompt">$</span> tkctx sta<kbd>&lt;TAB&gt;</kbd>
+<span class="terminal-output">stable</span></code></pre>
+          </div>
+          <ul class="shell-completion-commands" aria-label="Completion commands">
+            <li><code>tkctx completion bash</code></li>
+            <li><code>tkctx completion zsh</code></li>
+          </ul>
+        </section>
+      </section>
+
+      <section class="section explanation-section" aria-labelledby="explanation-heading">
+        <header class="section-heading">
+          <p class="section-kicker">02 / How it works</p>
+          <h2 id="explanation-heading">One logical name, end to end.</h2>
+          <p><code>tkctx</code> connects the context configurations you already use. No second naming workflow is required.</p>
+        </header>
+
+        <ol class="concepts">
+          <li>
+            <span class="concept-number" aria-hidden="true">01</span>
+            <h3>Two ecosystems</h3>
+            <p>Reads Talos and Kubernetes context configurations directly from <code>~/.talos</code> and <code>~/.kube</code>.</p>
+          </li>
+          <li>
+            <span class="concept-number" aria-hidden="true">02</span>
+            <h3>One context</h3>
+            <p>A shared cluster name connects both sides—even when Kubernetes stores it as <code>admin@stable</code>.</p>
+          </li>
+          <li>
+            <span class="concept-number" aria-hidden="true">03</span>
+            <h3>One command</h3>
+            <p>Run <code>tkctx stable</code> to make the matching contexts active in both tools.</p>
+          </li>
+        </ol>
+      </section>
+
+      <section class="section downloads-section" id="downloads" aria-labelledby="downloads-heading">
+        <header class="section-heading downloads-heading">
+          <p class="section-kicker">03 / Latest release</p>
+          <h2 id="downloads-heading">Choose your build.</h2>
+          <p id="downloads-note">Select your platform explicitly. Every archive resolves to the latest GitHub release; no version is stored on this site.</p>
+        </header>
+
+        <div class="platform-grid" aria-describedby="downloads-note">
+          <article class="platform-group" id="macos-downloads" data-platform="macos">
+            <header class="platform-header">
+              <div>
+                <p>Platform</p>
+                <h3>macOS</h3>
+              </div>
+              <span class="recommended-badge" data-recommended-badge hidden>Recommended</span>
+            </header>
+            <ul class="download-list">
+              <li>
+                <a href="https://github.com/exdial/tkctx/releases/latest/download/tkctx_darwin_arm64.tar.gz" aria-label="Download tkctx for macOS Apple Silicon">
+                  <span>Apple Silicon</span>
+                  <span class="download-meta"><code>arm64</code><i aria-hidden="true">↗</i></span>
+                </a>
+              </li>
+              <li>
+                <a href="https://github.com/exdial/tkctx/releases/latest/download/tkctx_darwin_amd64.tar.gz" aria-label="Download tkctx for macOS Intel">
+                  <span>Intel</span>
+                  <span class="download-meta"><code>amd64</code><i aria-hidden="true">↗</i></span>
+                </a>
+              </li>
+            </ul>
+          </article>
+
+          <article class="platform-group" id="linux-downloads" data-platform="linux">
+            <header class="platform-header">
+              <div>
+                <p>Platform</p>
+                <h3>Linux</h3>
+              </div>
+              <span class="recommended-badge" data-recommended-badge hidden>Recommended</span>
+            </header>
+            <ul class="download-list">
+              <li>
+                <a href="https://github.com/exdial/tkctx/releases/latest/download/tkctx_linux_amd64.tar.gz" aria-label="Download tkctx for Linux AMD64">
+                  <span>AMD64</span>
+                  <span class="download-meta"><code>amd64</code><i aria-hidden="true">↗</i></span>
+                </a>
+              </li>
+              <li>
+                <a href="https://github.com/exdial/tkctx/releases/latest/download/tkctx_linux_arm64.tar.gz" aria-label="Download tkctx for Linux ARM64">
+                  <span>ARM64</span>
+                  <span class="download-meta"><code>arm64</code><i aria-hidden="true">↗</i></span>
+                </a>
+              </li>
+            </ul>
+          </article>
+
+          <article class="platform-group" id="windows-downloads" data-platform="windows">
+            <header class="platform-header">
+              <div>
+                <p>Platform</p>
+                <h3>Windows</h3>
+              </div>
+              <span class="recommended-badge" data-recommended-badge hidden>Recommended</span>
+            </header>
+            <ul class="download-list">
+              <li>
+                <a href="https://github.com/exdial/tkctx/releases/latest/download/tkctx_windows_amd64.zip" aria-label="Download tkctx for Windows AMD64">
+                  <span>AMD64</span>
+                  <span class="download-meta"><code>amd64</code><i aria-hidden="true">↗</i></span>
+                </a>
+              </li>
+              <li>
+                <a href="https://github.com/exdial/tkctx/releases/latest/download/tkctx_windows_arm64.zip" aria-label="Download tkctx for Windows ARM64">
+                  <span>ARM64</span>
+                  <span class="download-meta"><code>arm64</code><i aria-hidden="true">↗</i></span>
+                </a>
+              </li>
+            </ul>
+          </article>
+        </div>
+
+        <p class="release-links">
+          <a href="https://github.com/exdial/tkctx/releases/latest/download/checksums.txt">Checksums</a>
+          <span aria-hidden="true">/</span>
+          <a href="https://github.com/exdial/tkctx/releases/latest">Release notes</a>
+        </p>
+      </section>
+    </main>
+
+    {{ partial "footer.html" . }}
+  </div>
+</body>
+</html>

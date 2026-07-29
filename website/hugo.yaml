@@ -1,0 +1,13 @@
+baseURL: https://exdial.github.io/tkctx/
+locale: en-US
+title: tkctx
+copyright: exdial
+enableRobotsTXT: true
+disableKinds:
+  - taxonomy
+  - term
+outputs:
+  home:
+    - HTML
+params:
+  description: Switch Talos and Kubernetes contexts with one command.
