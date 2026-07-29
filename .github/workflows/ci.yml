@@ -30,24 +30,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Verify formatting
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            printf 'The following files need gofmt:\n%s\n' "$unformatted"
-            exit 1
-          fi
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.x"
 
-      - name: Verify module files
-        run: |
-          go mod tidy
-          git diff --exit-code -- go.mod go.sum
-
-      - name: Vet
-        run: go vet ./...
-
-      - name: Test
-        run: go test -race -coverprofile=coverage.out ./...
+      - name: Run pre-commit
+        uses: pre-commit/action@v3.0.1
 
       - name: Build
         run: go build -trimpath -o tkctx .
