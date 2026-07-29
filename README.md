@@ -32,7 +32,7 @@ Prebuilt archives are published on the [GitHub Releases](https://github.com/exdi
 - macOS / Darwin (`amd64`, `arm64`);
 - Windows (`amd64`, `arm64`).
 
-Every release includes `checksums.txt` for artifact verification. Linux and macOS binaries are packaged as `.tar.gz`; Windows binaries are packaged as `.zip`.
+Every release includes `checksums.txt` for artifact verification. Linux and macOS binaries are packaged as `.tar.gz`, while Windows binaries are packaged as `.zip`.
 
 Go 1.26 or newer is required to install from source:
 
