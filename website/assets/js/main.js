@@ -17,9 +17,6 @@
   } else if (/linux/i.test(platform) && !/android/i.test(userAgent)) {
     platformKey = "linux";
     platformLabel = "Linux";
-  } else if (/win/i.test(platform)) {
-    platformKey = "windows";
-    platformLabel = "Windows";
   }
 
   if (!platformKey) return;

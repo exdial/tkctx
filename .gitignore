@@ -2,7 +2,6 @@
 /tkctx
 /bin/
 /dist/
-*.exe
 *.test
 *.out
 
